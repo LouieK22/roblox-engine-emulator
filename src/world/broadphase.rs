@@ -1960,6 +1960,12 @@ impl Spatial {
     }
 }
 
+/// Whether the physics step holds no BulkMoveTo's units for their touches (scheduler.rs skip_idle). What waits for an index it takes
+/// in comes of a write or a move, which a frame that wrote nothing has none of.
+pub(crate) fn idle(state: &State) -> bool {
+    state.spatial.bulk_held.is_empty()
+}
+
 /// The physics step (services/mod.rs) has checked the touches of the units a BulkMoveTo left marked
 /// ([`finish_bulk_touch_placement`]): from now on their touches see where they are
 pub fn stepped(engine: &Engine) {

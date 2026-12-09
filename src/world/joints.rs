@@ -6753,6 +6753,11 @@ impl Drop for Unpriced<'_> {
     }
 }
 
+/// Whether the simulation step's joints have nothing to do: no Transform changed, no legacy motor turns (scheduler.rs skip_idle)
+pub(crate) fn idle(state: &State) -> bool {
+    state.joints.pending.is_empty() && state.joints.turning.is_empty()
+}
+
 /// The deferred Motor6D.Transform batch: each changed motor's assembly settles from its root, every part placed where its joints put
 /// it (Studio 0.747, a playing client and its server: Transforms turned by 1e-6 to 1e-4 rad a frame, a Motor6D's and an
 /// AnimationConstraint's, and an Animator playing the R15 idle, leave each part within 5e-7 of Part0 * C0 * Transform * C1:Inverse()

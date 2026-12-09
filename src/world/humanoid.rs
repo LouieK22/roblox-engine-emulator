@@ -492,6 +492,13 @@ struct Frame {
     server: bool,
 }
 
+/// Whether the Humanoids' step without physics has nothing to do: the Workspace's were listed and none is in it (scheduler.rs
+/// skip_idle)
+pub(crate) fn idle(state: &State) -> bool {
+    let humanoids = &state.humanoids;
+    humanoids.names.is_none() || (humanoids.scanned && humanoids.placed.is_empty())
+}
+
 /// The Humanoids' step (services/mod.rs: after PreAnimation's handlers, before Stepped's), in the order they came into the Workspace
 /// (a client's own order changes from session to session).
 pub(crate) fn step(lua: &Lua, engine: &Rc<Engine>, delta: f64) -> LuaResult<()> {

@@ -589,33 +589,7 @@ fn load_prelude(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
     // both raise `thread is not yieldable` first, before task.wait reads its argument, and register nothing: lua/mod.rs
     // NOT_YIELDABLE. task.wait's argument error names the line that called it, none from pcall(task.wait, "x"): measured in a
     // 0.747 playing client and server, tools/parity/probes/yield_refused.luau and task_order.luau)
-    r.set(
-        "ScheduleWait",
-        primitive(lua, engine, |lua, engine, args| {
-            super::encode(lua, (|| {
-                let args = Args::new(args);
-                let thread = lua.current_thread();
-                super::refuse_unyieldable(&thread, super::NOT_YIELDABLE)?;
-                // (a thread that task.defer'd itself raises `Cannot call task.wait on a thread that is already 'deferred' in the
-                // task library`, without a position: measured in a 0.747 playing client and a server, task_states.luau)
-                let refused = engine.state.borrow().sched.task_state(&thread);
-                if let Some(state) = refused {
-                    charge_refused(engine);
-                    return raise_plain(format!("Cannot call task.wait on a thread that is already '{state}' in the task library"));
-                }
-                let delay = match task_seconds(lua, engine, args.get(0), "wait") {
-                    Err(Flow::Error(error)) => return super::raise_at_caller(error.message),
-                    seconds => seconds?.unwrap_or(0.0),
-                };
-                refs::admit(engine, Hold::Wait, "task.wait")?;
-                let mut state = engine.state.borrow_mut();
-                // (task.spawn / defer / delay of it raise until the wait is over: to_thread)
-                state.sched.set_task_state(&thread, "waiting");
-                state.sched.schedule_call(TimerKind::Wait, delay, thread, Vec::new());
-                Err(Flow::Yield)
-            })())
-        })?,
-    )?;
+    r.set("ScheduleWait", primitive(lua, engine, |lua, engine, args| super::encode(lua, schedule_wait(lua, engine, Args::new(args), false)))?)?;
     r.set(
         "ScheduleLegacyWait",
         primitive(lua, engine, |lua, engine, args| {
@@ -1836,6 +1810,47 @@ fn _lock(lua: &Lua, ud: &LuaAnyUserData) -> LuaResult<()> {
 
 pub fn studio_only(engine: &Engine, id: InstanceId) -> bool {
     engine.state.borrow().dom.at(id).has(flags::STUDIO_ONLY)
+}
+
+/// task.wait's call (ScheduleWait): the running thread registered with the scheduler, then its yield. `advance`: Context.Advance's
+/// (scheduler.rs schedule_advance), the same wait.
+fn schedule_wait(lua: &Lua, engine: &Rc<Engine>, args: Args, advance: bool) -> super::Ret {
+    let thread = lua.current_thread();
+    super::refuse_unyieldable(&thread, super::NOT_YIELDABLE)?;
+    // (a thread that task.defer'd itself raises `Cannot call task.wait on a thread that is already 'deferred' in the
+    // task library`, without a position: measured in a 0.747 playing client and a server, task_states.luau)
+    let refused = engine.state.borrow().sched.task_state(&thread);
+    if let Some(state) = refused {
+        charge_refused(engine);
+        return raise_plain(format!("Cannot call task.wait on a thread that is already '{state}' in the task library"));
+    }
+    let delay = match task_seconds(lua, engine, args.get(0), "wait") {
+        Err(Flow::Error(error)) => return super::raise_at_caller(error.message),
+        seconds => seconds?.unwrap_or(0.0),
+    };
+    refs::admit(engine, Hold::Wait, "task.wait")?;
+    let mut state = engine.state.borrow_mut();
+    // (task.spawn / defer / delay of it raise until the wait is over: to_thread)
+    state.sched.set_task_state(&thread, "waiting");
+    if advance {
+        state.sched.schedule_advance(delay, thread);
+    } else {
+        state.sched.schedule_call(TimerKind::Wait, delay, thread, Vec::new());
+    }
+    Err(Flow::Yield)
+}
+
+/// Context.Advance(Seconds) (record/run.rs): task.wait(Seconds) for the thread `own` says is the harness's. It is one C function
+/// named as task.wait is, so what the wait shows a script is task.wait's. The run skips the frames of the wait that would do nothing
+/// (scheduler.rs skip_idle). Any other thread's call raises at its line.
+pub(crate) fn advance(lua: &Lua, engine: &Rc<Engine>, own: impl Fn(&Lua) -> bool + 'static) -> LuaResult<LuaFunction> {
+    let body = primitive(lua, engine, move |lua, engine, args| {
+        if !own(lua) {
+            return super::encode(lua, super::raise_at_caller("Context.Advance: only the harness's thread may call it"));
+        }
+        super::encode(lua, schedule_wait(lua, engine, Args::new(args), true))
+    })?;
+    cfunction::over_rust(lua, "wait", cfunction::Kind::Library, body)
 }
 
 /// R.WaitFrameStart for the engine's own Luau (server.luau's character load, on the stubs' R: lua/stubs.rs): the running thread

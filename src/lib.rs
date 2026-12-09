@@ -73,6 +73,8 @@ mod path2d_tests;
 #[cfg(test)]
 mod scheduler_tests;
 #[cfg(test)]
+mod advance_tests;
+#[cfg(test)]
 mod server_tests;
 #[cfg(test)]
 mod write_price_tests;
