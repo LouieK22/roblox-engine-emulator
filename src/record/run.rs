@@ -2368,6 +2368,22 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
             Ok(())
         })?,
     )?;
+    // Context.Replace(Target, Method, Handler?): Target's method runs Handler, or with none the engine's own method, for every
+    // caller and every way of reaching it on Target, each call recorded in the returned spy's Calls (lua/raw.rs replace). The Rust
+    // answers the spy or what is wrong with the arguments, and the engine Luau around it raises that at the harness's line.
+    let e = engine.clone();
+    let replace = crate::lua::lua_fn(lua, move |lua, (target, method, handler): (LuaValue, LuaValue, LuaValue)| match replace_method(lua, &e, &target, &method, handler)? {
+        Ok(spy) => Ok((LuaValue::Table(spy), None)),
+        Err(problem) => Ok((LuaValue::Nil, Some(format!("Context.Replace: {problem}")))),
+    })?;
+    let chunk = modules::load_tiny_engine_luau(
+        lua,
+        engine,
+        "local Replace = ... return function(Target, Method, Handler) local Spy, Problem = Replace(Target, Method, Handler) if Problem then error(Problem, 2) end return Spy end",
+        "=ree.replace",
+        None,
+    )?;
+    context.set("Replace", crate::cost::engine_luau(lua, chunk)?.call::<LuaFunction>(replace)?)?;
     // Context.SetJoinData(Player, JoinData): a server run's (`--run-context server`) fake player arrives
     // with the join data a teleport would have given it, which Player:GetJoinData returns (lua/server.luau),
     // so a game that reads its TeleportData there joins the player as live servers do
@@ -2495,6 +2511,27 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
         })?,
     )?;
     Ok(context)
+}
+
+/// Context.Replace's work: replaces `target`'s method and answers the spy (`Calls`, `Restore`), or what is wrong with the arguments.
+fn replace_method(lua: &Lua, engine: &Rc<Engine>, target: &LuaValue, method: &LuaValue, handler: LuaValue) -> LuaResult<Result<LuaTable, String>> {
+    let Some(id) = engine_lua::instance_id(target) else { return Ok(Err(format!("an Instance expected, got {}", engine_lua::typeof_value(engine, target)))) };
+    let handler = match handler {
+        LuaValue::Nil => None,
+        LuaValue::Function(handler) => Some(handler),
+        other => return Ok(Err(format!("a function or nil expected for the handler, got {}", engine_lua::typeof_value(engine, &other)))),
+    };
+    let LuaValue::String(method) = method else { return Ok(Err(format!("a method name expected, got {}", engine_lua::typeof_value(engine, method)))) };
+    let class = engine.state.borrow().dom.at(id).class;
+    let name = engine.reflection.name_id_bytes(&method.as_bytes()).filter(|&name| matches!(engine.resolve_member(class, name), core::Member::Method { .. }));
+    let Some(name) = name else { return Ok(Err(format!("{} has no method {}", engine.reflection.class(class).name, method.to_string_lossy()))) };
+    let original: LuaFunction = lua.unpack(engine_lua::instance::method_function(lua, engine, class, name)?)?;
+    let calls = engine_lua::raw::replace(lua, engine, target, id, name, original, handler)?;
+    let spy = lua.create_table()?;
+    spy.raw_set("Calls", calls)?;
+    let e = engine.clone();
+    spy.raw_set("Restore", crate::lua::lua_fn(lua, move |_, _: LuaMultiValue| engine_lua::raw::restore(&e, id, name))?)?;
+    Ok(Ok(spy))
 }
 
 /// Context.Join(Profile?) and Context.Leave(Player?) in a play run (not an edit run's, nor a loopback client's: its server's harness

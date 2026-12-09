@@ -48,7 +48,7 @@ unsafe extern "C-unwind" {
 }
 
 /// A C closure keeps the pointer to its debug name, so names live for the process: one copy of each.
-fn interned(name: &str) -> *const c_char {
+pub(crate) fn interned(name: &str) -> *const c_char {
     static NAMES: OnceLock<Mutex<HashMap<String, &'static CStr>>> = OnceLock::new();
     let mut names = NAMES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(found) = names.get(name) {
