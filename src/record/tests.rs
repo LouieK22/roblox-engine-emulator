@@ -4637,8 +4637,8 @@ end
 /// first letter lower-cased, the value read while replaced and called later or through pcall, from a module the harness requires and
 /// from a game script. The handler runs on the caller's thread and yields, and the error it raises reaches the caller as it was
 /// raised. A second replacement takes over (a value read under the first calls it) and the first spy stops recording. Restore puts
-/// back the engine's method, a stand-in here, for the value read while replaced too. An inline Instance method is replaced on its
-/// instance alone. A target that is no Instance, a method its class lacks, and a handler that is no function raise.
+/// back the engine's method, for the value read while replaced too: a Luau stub (GetSecret) or a stand-in (GetPredictionStatus). An
+/// inline Instance method is replaced on its instance alone. A target that is no Instance, a method its class lacks, and a handler that is no function raise.
 #[test]
 fn a_harness_replaces_one_instances_method() {
     let harness = r##"return function(Context)
@@ -4666,7 +4666,13 @@ fn a_harness_replaces_one_instances_method() {
 	end)
 	print("thrown", select(2, pcall(function() return Http:GetSecret("x") end)) == Thrown, select(2, pcall(Read, Http, "y")) == Thrown, #Spy.Calls, #Second.Calls)
 	Second:Restore()
-	print("restored", Http:GetSecret("z"), Read(Http, "z"), Read ~= Http.GetSecret, #Second.Calls)
+	print("restored", select(2, pcall(function() return Http:GetSecret("z") end)), select(2, pcall(Read, Http, "z")), Read ~= Http.GetSecret, #Second.Calls)
+	local Run = game:GetService("RunService")
+	local Status = Context.Replace(Run, "GetPredictionStatus", function(_, Target) return "handled " .. Target.Name end)
+	local Replaced = Run.GetPredictionStatus
+	print("stand-in", Run:GetPredictionStatus(workspace), Replaced(Run, workspace), #Status.Calls)
+	Status:Restore()
+	print("stand-in restored", Run:GetPredictionStatus(workspace), Replaced(Run, workspace))
 	local A, B = Instance.new("Folder"), Instance.new("Folder")
 	Instance.new("Folder", A).Name = "Kid"
 	Instance.new("Folder", B).Name = "Kid"
@@ -4692,7 +4698,9 @@ end
             "game g true true",
             "calls a b c d e g",
             "thrown true true 6 2",
-            "restored nil nil true 2",
+            "restored Can't find secret with given key Can't find secret with given key true 2",
+            "stand-in handled Workspace handled Workspace 2",
+            "stand-in restored Enum.PredictionStatus.Authoritative Enum.PredictionStatus.Authoritative",
             "inline handled Kid Kid Kid Folder true",
             "bad false Context.Replace: an Instance expected, got string",
             "bad false Context.Replace: HttpService has no method Nope",
