@@ -599,6 +599,8 @@ pub fn load(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
             Ok(())
         })?,
     )?;
+    // HttpService's requests: whether the Secrets a request holds may go to its URL (secret.rs `request_allowed`)
+    r.set("SecretsAllowed", super::lua_fn(lua, |_, (url, headers): (LuaValue, LuaValue)| super::secret::request_allowed(&url, &headers))?)?;
     // SharedTableRegistry:GetSharedTable: a new handle of the SharedTable a name holds (shared_table.rs `fresh_handle`)
     r.set("SharedTableHandle", super::lua_fn(lua, |lua, held: LuaAnyUserData| super::shared_table::fresh_handle(lua, &held))?)?;
     // SharedTableRegistry's mark on a table it holds (shared_table.rs `mark_value`; anything else is left alone)

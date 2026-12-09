@@ -1551,6 +1551,13 @@ end
 -- code is 2xx and raise `HTTP <code> (<message>)` otherwise, as Roblox's do; RequestAsync returns { Success, StatusCode,
 -- StatusMessage, Headers, Body }. A response that is not one is the harness's error (the Output), and the request fails as with
 -- no handler.
+--
+-- Secrets (lua/secret.rs), measured on a live server, 0.750.0.7502040: the three requests take one as a header's value and as the
+-- Url, and the handler gets them as they were given (Context.RevealSecret reads what would be sent). Before anything is asked or
+-- yields, a request whose URL's host a Secret's domain does not take raises "This secret cannot be used for a specified domain",
+-- without a position. RequestAsync refuses a Secret Body ("Invalid request options, Body should be a string"). PostAsync's data
+-- is a string parameter, so a Secret there is its tostring, and no domain is checked for it (a POST of one to a host its domain
+-- refuses got the host's answer).
 
 local REASONS = {
 	[200] = "OK", [201] = "Created", [202] = "Accepted", [204] = "No Content", [301] = "Moved Permanently", [302] = "Found",
@@ -1578,6 +1585,12 @@ end
 local function HttpAsked(Self, Request)
 	if R.RawGet(Self, "HttpEnabled") ~= true then
 		error("Http requests are not enabled. Enable via game settings", 0)
+	end
+	if typeof(Request.Body) == "Secret" then
+		error("Invalid request options, Body should be a string", 0)
+	end
+	if not R.SecretsAllowed(Request.Url, Request.Headers) then
+		error("This secret cannot be used for a specified domain", 0)
 	end
 	local Response
 	if Handler then
@@ -1638,6 +1651,9 @@ Method("HttpService", "GetAsync", function(Self, Url, _NoCache, Headers)
 end)
 
 Method("HttpService", "PostAsync", function(Self, Url, Data, ContentType, _Compress, Headers)
+	if typeof(Data) == "Secret" then
+		Data = tostring(Data)
+	end
 	local Given = HeadersOf(Headers)
 	local Named = false
 	for Key in Given do
@@ -1660,6 +1676,13 @@ Method("HttpService", "RequestAsync", function(Self, Options)
 	})
 	Response.Success = Response.StatusCode >= 200 and Response.StatusCode <= 299
 	return Response
+end)
+
+-- HttpService:GetSecret: a run has no secrets, so every name raises what a live server raises for a name it has none of
+-- (0.750.0.7502040, without a position). Its argument is checked as a client checks it (lua/arguments.rs CHECKED_EMULATED). A
+-- harness hands the code it tests Secrets made with Context.Secret.
+Method("HttpService", "GetSecret", function()
+	error("Can't find secret with given key", 0)
 end)
 
 -- InsertService:LoadAsset: the asset as the asset worker downloads it, in a Model, or the failure of a server
