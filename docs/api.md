@@ -38,7 +38,7 @@ for line in emulator.output() {
 
 ## Class, member and enum metadata
 
-`reflection::Reflection` is Studio's API as the engine knows it, readable on its own (no `Engine` needed) by an editor, a documentation generator or a linter. `Reflection::shared()` gives the compiled-in database (`data/reflection.json`, Studio 0.747's ReflectionService, merged over rbx-dom's database), loaded once per process.
+`reflection::Reflection` is Studio's API as the engine knows it, readable on its own (no `Engine` needed) by an editor, a documentation generator or a linter. `Reflection::shared()` gives the compiled-in database (`data/reflection.json`, Studio 0.747's ReflectionService, merged over the database `rbx_reflection_database` bundles), loaded once per process.
 
 ```rust
 use roblox_engine_emulator::reflection::{Reflection, ReflectedMember};
@@ -91,6 +91,7 @@ mlua-sys = { git = "https://github.com/Anime-Vanguards/roblox-engine-emulator", 
 
 Take `mlua` and `mlua-sys` at the exact versions `Cargo.toml` here names (`=x.y.z`), with the `[patch.crates-io]` lines above: they bind the vendored VM's C API.
 `jsonc-parser` is exact too (Rojo 7.6.1's JSON reader, whose edge cases a newer release reads otherwise). Every other crate you share with the engine (`rbx-dom`, `serde`, `serde_json`, ...) can be at any version Cargo calls compatible with the one `Cargo.toml` names.
+The engine turns on `rbx_reflection_database`'s `debug_always_use_bundled` feature, so your program's rbx-dom crates also read the database compiled into that crate, never a `database.msgpack` in the local data folder's `.rbxreflection` or the file `RBX_DATABASE` names.
 Releases and `Cargo.lock` carry the versions they were tested with, and a weekly CI job builds and tests the newest compatible ones.
 When developing against a local checkout of both repos, add a path patch in an untracked `.cargo/config.toml`:
 `[patch."https://github.com/Anime-Vanguards/roblox-engine-emulator"] roblox-engine-emulator = { path = "..." }`.
