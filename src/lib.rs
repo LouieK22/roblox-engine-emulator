@@ -163,6 +163,9 @@ pub struct Options {
     /// RunService:IsStudio(): true for a Studio session (the default), false for a live game's
     /// server or client (`--studio false`), whose scripts then take their live branches
     pub studio: bool,
+    /// HttpService.HttpEnabled, the place's Allow HTTP Requests setting (`--http-enabled`), over a place snapshot's. None keeps
+    /// the snapshot's, else off.
+    pub http_enabled: Option<bool>,
     /// The script identity the harness's own code runs at (`--identity`): 2, a game script's (the default), 4, the command bar's,
     /// or 5, a plugin's, whose capabilities the harness's threads then hold (services/reflection_data.rs IDENTITY_4_CAPS and
     /// PLUGIN_CAPS, scripts.rs HARNESS) with the services Studio keeps for that code (services/studio_view.rs). In a play run 4 and
@@ -238,6 +241,7 @@ impl Default for Options {
             unemulated: crate::env_track::var(crate::env_track::Key::REE_UNEMULATED).and_then(|value| UnemulatedMode::parse(&value)).unwrap_or_default(),
             run_context: RunContext::Client,
             studio: true,
+            http_enabled: None,
             identity: 2,
             explicit_identity: false,
             load_module: false,

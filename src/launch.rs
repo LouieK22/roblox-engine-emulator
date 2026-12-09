@@ -174,6 +174,8 @@ pub struct Args {
     pub unemulated: Option<crate::UnemulatedMode>,
     pub run_context: Option<String>,
     pub studio: Option<bool>,
+    /// `--http-enabled true|false` ([`Options::http_enabled`])
+    pub http_enabled: Option<bool>,
     /// `--identity <2|4|5>`: the script identity the harness's own code runs at, and in a play run at 4 or 5 its VM, the Studio VM
     /// ([`Options::identity`])
     pub identity: Option<u8>,
@@ -240,6 +242,13 @@ impl Args {
                     "true" => true,
                     "false" => false,
                     _ => return Err("--studio must be true or false".into()),
+                })
+            }
+            "--http-enabled" => {
+                self.http_enabled = Some(match need()?.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("--http-enabled must be true or false".into()),
                 })
             }
             "--identity" => {
@@ -395,6 +404,7 @@ pub fn prepare(args: &Args, default_repo: &Path) -> Result<Prepared, String> {
         mode,
         run_context,
         studio: args.studio.unwrap_or(true),
+        http_enabled: args.http_enabled,
         physics: args.physics.unwrap_or(defaults.physics),
         physics_solver: args.physics_solver.or(defaults.physics_solver),
         unemulated: match args.unemulated {
@@ -665,6 +675,7 @@ mod tests {
         let live = prepare(&args(&["--mode", "play", "--run-context", "server", "--studio", "false"]), Path::new("C:/somewhere")).unwrap();
         assert!(live.options.server() && !live.options.studio);
         assert!(parse(&["--studio".to_string(), "no".to_string()]).unwrap_err().contains("true or false"));
+        assert!(parse(&["--http-enabled".to_string(), "yes".to_string()]).unwrap_err().contains("--http-enabled must be true or false"));
         // (the harness's own code at the command bar's identity 4 or a plugin's 5; 2 is the default, and nothing else is measured)
         assert_eq!(live.options.identity, 2);
         assert_eq!(prepare(&args(&["--mode", "play", "--identity", "4"]), Path::new("C:/somewhere")).unwrap().options.identity, 4);

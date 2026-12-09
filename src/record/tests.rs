@@ -4635,6 +4635,34 @@ end
     assert_eq!(lines, ["handler GetAsync k true studio", "get true nil", "waited true", "handler GetAsync bad true studio", "bad false denied", "mark nil", "@done"], "{lines:?}");
 }
 
+/// `--http-enabled true` turns on HttpService.HttpEnabled, so RequestAsync reaches Context.OnRequest. Without it, or with
+/// `--http-enabled false` over a place snapshot that saved it on, the request is refused before the handler is asked
+#[test]
+fn http_enabled_flag_lets_requests_reach_the_harness() {
+    let harness = r##"return function(Context)
+	local Http = game:GetService("HttpService")
+	Context.OnRequest(function(Request)
+		print("asked", Request.HttpMethod, Request.Url)
+		return { Body = "answered" }
+	end)
+	print(Http.HttpEnabled, pcall(function()
+		return Http:RequestAsync({ Url = "https://example.test/v1", Method = "GET" }).Body
+	end))
+end
+"##;
+    let snapshot = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/http-enabled.rbxlx").to_string_lossy().into_owned();
+    let refused = ["false false Http requests are not enabled. Enable via game settings"];
+    let answered = ["asked GET https://example.test/v1", "true true answered"];
+    for (extra, expected) in [
+        (&[][..], &refused[..]),
+        (&["--http-enabled", "true"], &answered),
+        (&["--snapshot", &snapshot], &answered),
+        (&["--snapshot", &snapshot, "--http-enabled", "false"], &refused),
+    ] {
+        assert_eq!(harness_lines("http-enabled", harness, true, extra), expected, "{extra:?}");
+    }
+}
+
 /// In a loopback run `--identity 4` puts each side's harness in that side's Studio VM: a game script on either side keeps its own
 /// `_G` and its own copy of a module the harness required
 #[test]
