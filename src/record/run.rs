@@ -2380,6 +2380,10 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
     if let Some(on_request) = crate::lua::stubs::on_request(lua) {
         context.set("OnRequest", on_request)?;
     }
+    // Context.Secret(Name, Value, Domain): the Secret HttpService:GetSecret would return for that secret, the domain a host,
+    // `*.` and a host, or `*` for any. Context.RevealSecret(Secret): what a request sends for one (lua/secret.rs)
+    context.set("Secret", crate::lua::secret::make_function(lua)?)?;
+    context.set("RevealSecret", crate::lua::secret::reveal_function(lua, engine)?)?;
     // Context.HostCall(Request): the request (a string, any bytes) sent to the program that started ree, its reply's bytes the
     // string returned, when the launcher set REE_HOST_CALL and REE_HOST_TOKEN (hostcall.rs). The run's thread waits for it: no
     // thread resumes, no frame steps and the virtual clock stands, and the wait is no script work (the watchdog is given it back).

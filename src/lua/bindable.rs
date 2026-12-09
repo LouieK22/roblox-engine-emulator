@@ -30,7 +30,8 @@
 //!   hole, in a dictionary its entry is dropped); a buffer as a
 //!   new buffer with the same bytes; a SharedTable as a new handle of the same table (Studio 0.748, [`rebuild`]), an
 //!   InstanceHandle as a new handle of the same instance, or of none (Studio 0.748: `==` to the one sent, not rawequal, at
-//!   top level and in a table, Fire and Invoke alike); everything else (functions, Instances, datatypes, strings) as it is.
+//!   top level and in a table, Fire and Invoke alike), a Secret as a new Secret that sends as it (not rawequal, measured on a live
+//!   server, 0.750: lua/secret.rs); everything else (functions, Instances, datatypes, strings) as it is.
 //! - The copy takes time in proportion to what it makes, a shared table counted each time it appears, and has no limit
 //!   of its own (a 0.747 playing client, one table of 1,000 numbers held 3,000 times: Fire 38 ms and each handler's copy
 //!   33 ms more; held 10,000 times, Fire 0.34 s). Since one small table may stand for a copy of any size (one holding the
@@ -487,7 +488,7 @@ fn rebuild_with(lua: &Lua, sent: &Sent, crossed: bool) -> LuaResult<LuaValue> {
         Sent::Value(LuaValue::UserData(held)) if held.is::<super::types::LInstanceHandle>() => super::types::copy_instance_handle(lua, held)?,
         Sent::Value(value) => match super::users::of(value) {
             Some(user) => super::users::value(lua, user)?,
-            None => value.clone(),
+            None => super::secret::copy(lua, value)?.unwrap_or_else(|| value.clone()),
         },
         Sent::Buffer(bytes) => LuaValue::Buffer(lua.create_buffer(&bytes[..])?),
         Sent::Table(entries) => {
@@ -552,6 +553,8 @@ unsafe fn push_sent_on_stack(state: *mut ffi::lua_State, lua: &Lua, engine: &Eng
             Sent::Value(value) => {
                 if let Some(user) = super::users::of(value) {
                     let built = super::users::value(lua, user)?;
+                    push_bridged_checked(state, engine, &built)?;
+                } else if let Some(built) = super::secret::copy(lua, value)? {
                     push_bridged_checked(state, engine, &built)?;
                 } else {
                     push_bridged_checked(state, engine, value)?;
@@ -646,7 +649,7 @@ pub(crate) fn sent_value_checked(
             let userdata = lua.create_userdata(Copied(Rc::new(Sent::Value(value.clone())))).map_err(|error| error.to_string())?;
             Ok(Value::Lua(Box::new(LuaValue::UserData(userdata))))
         }
-        LuaValue::UserData(held) if held.is::<super::types::LInstanceHandle>() || held.is::<super::users::LUser>() => {
+        LuaValue::UserData(held) if held.is::<super::types::LInstanceHandle>() || held.is::<super::users::LUser>() || held.is::<super::secret::LSecret>() => {
             let userdata = lua.create_userdata(Copied(Rc::new(Sent::Value(value.clone())))).map_err(|error| error.to_string())?;
             Ok(Value::Lua(Box::new(LuaValue::UserData(userdata))))
         }

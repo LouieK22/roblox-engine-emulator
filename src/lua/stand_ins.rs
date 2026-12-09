@@ -6,8 +6,8 @@
 //!   Content none), a buffer an empty one; a list, a dictionary or Instances a new empty table; a class a script's Instance.new makes a
 //!   new instance without a parent; a connection a new one, a signal one, that nothing ever fires.
 //! - nil where the type fixes no value: a Variant, a type with a "?", an Instance or Object of any class, a class Instance.new does not
-//!   make (an abstract one, a service, the Pages, a Path, an InputObject, an EditableImage), a User, which names someone, and a datatype
-//!   the engine has not (AdReward, Secret, OpenCloudModel). No value where it fixes not even how many there are: none (Void) and a Tuple.
+//!   make (an abstract one, a service, the Pages, a Path, an InputObject, an EditableImage), a User, which names someone, a datatype
+//!   the engine has not (AdReward, OpenCloudModel), and a client's GetSecret's Secret, unmeasured there (a server's: lua/server.luau). No value where it fixes not even how many there are: none (Void) and a Tuple.
 //! - A method that waits (its name ends with Async, or Roblox's documentation says it yields) answers at the next frame's start, and one
 //!   called in a thread that cannot yield raises `thread is not yieldable`, after the checks and before it reports itself.
 //!
