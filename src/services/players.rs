@@ -803,6 +803,13 @@ fn close_connections(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
     Ok(())
 }
 
+/// Whether the frame's network step and departure step have nothing to do: no kick, character load, connection end or departure
+/// waits (scheduler.rs skip_idle)
+pub(crate) fn idle(state: &crate::State) -> bool {
+    let departures = &state.collection.departures;
+    departures.kicks.is_empty() && departures.loads.is_empty() && departures.pending.is_empty() && state.starting.idle()
+}
+
 /// A play frame's step where task.delay threads resume (scheduler.rs heartbeat_timers, after the simulation events): the departed
 /// characters and Players whose time came (a second, or five, after the leave) are destroyed, as the engine's own step that no
 /// script pays for (nor a resumed thread's price: there is none). They stay pinned until then. Nothing departed: one compare.

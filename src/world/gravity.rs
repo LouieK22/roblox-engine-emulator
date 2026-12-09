@@ -572,6 +572,13 @@ pub(super) fn within_reach(state: &mut State, setup: &Setup, component: &[Instan
     true
 }
 
+/// Whether the simulation step has no part to list or move (scheduler.rs skip_idle). It holds anchored assemblies where their roots
+/// are, which a frame that wrote nothing left as it found them.
+pub(crate) fn idle(state: &State) -> bool {
+    let gravity = &state.gravity;
+    gravity.setup.is_none() || (gravity.scanned && gravity.loose.is_empty() && gravity.impulses.is_empty())
+}
+
 /// The simulation step: every free assembly falls for `delta` seconds.
 pub fn step(engine: &Engine, delta: f64) {
     let hooks = engine.hooks.borrow();

@@ -1818,6 +1818,13 @@ fn resume_between(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Checkpoint) -> Re
 fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Option<&Recorder>, checkpoint: &Checkpoint, steps: &mut Steps, stop_between: bool) -> Result<bool, String> {
     let schedule = args.frame_schedule();
     let mut ended = true;
+    // (whether the last frame stepped wrote no property and moved no instance: what the engine's steps catch up on each frame, a
+    // part's place in its index or a held assembly, is then where the next frame would leave it)
+    let versions = |engine: &Rc<Engine>| {
+        let state = engine.state.borrow();
+        (state.dom.write_version, state.dom.structure_version)
+    };
+    let mut quiet = false;
     while steps.next < schedule.len() {
         if checkpoint.between.get() {
             if stop_between {
@@ -1829,6 +1836,17 @@ fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Opti
         if engine.state.borrow().output.done {
             ended = false;
             break;
+        }
+        // Context.Advance: the frames of its wait that would do nothing are skipped (scheduler.rs skip_idle), but a recording samples each
+        if recorder.is_none() && quiet {
+            let deltas = schedule[steps.next..].iter().scan(steps.previous, |previous, &at| Some(at - std::mem::replace(previous, at)));
+            let skipped = scheduler::skip_idle(lua, engine, deltas) as usize;
+            if skipped > 0 {
+                steps.next += skipped;
+                steps.previous = schedule[steps.next - 1];
+                steps.stepped = steps.next as u32;
+                continue;
+            }
         }
         let at = schedule[steps.next];
         let frame = steps.next as u32 + 1;
@@ -1867,12 +1885,14 @@ fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Opti
             steps.code = crate::watchdog::EXIT_ORPHANED;
             return Ok(false);
         }
+        let before = versions(engine);
         if let Err(error) = crate::timing::time("frames: step", || scheduler::step(lua, engine, Some(delta))) {
             let message = format!("frame {frame}: {}", scheduler::error_message(&error));
             engine.output("error", message.clone(), None);
             steps.fail(message);
             return Ok(false);
         }
+        quiet = versions(engine) == before;
         if let Some(recorder) = recorder {
             let sampled = crate::loopback::recorded(engine);
             // (a session's client its harness let go: its recording ends at its last frame)
@@ -2288,6 +2308,11 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
             crate::lua::globals::randomseed(&e)
         })?,
     )?;
+    // Context.Advance(Seconds): task.wait(Seconds) on the harness's own thread, inside a pcall too. Any other thread's call raises.
+    // The run skips the frames of the wait that would do nothing, the clocks moved as if they had run (scheduler.rs skip_idle).
+    let own = checkpoint.clone();
+    let advance = crate::lua::globals::advance(lua, engine, move |lua| own.harness.borrow().as_ref().is_some_and(|thread| thread.state() == lua.state()))?;
+    context.set("Advance", advance)?;
     // Context.WorkSeconds(): the script work charged so far, in seconds of Studio's time (the work clock's
     // charges, cost.rs), counted whether or not a frozen clock shows them: a run's own measure of how much
     // a frame did that is the same however fast the host is
