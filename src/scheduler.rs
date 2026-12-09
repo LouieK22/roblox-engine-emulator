@@ -362,6 +362,17 @@ impl Phase {
 }
 
 pub type PhaseHook = Rc<dyn Fn(&Lua, &Rc<Engine>, f64) -> LuaResult<()>>;
+/// What a hook keeps by frames, moved on by a count of skipped frames ([`IdleHook::skipped`])
+pub type SkippedFrames = Rc<dyn Fn(&Engine, u64)>;
+
+/// What a hook added with [`Scheduler::add_idle_hook`] says for Context.Advance's skip ([`skip_idle`])
+#[derive(Clone)]
+pub struct IdleHook {
+    /// Whether the hook would do nothing in the next frame, script-visible or not
+    pub idle: Rc<dyn Fn(&Engine) -> bool>,
+    /// The frames skipped (their count): what the hook keeps by frames moves on as their steps would have moved it
+    pub skipped: Option<SkippedFrames>,
+}
 
 /// float32 rounding (Studio's dts, tween times and easing results are floats).
 #[inline]
@@ -583,6 +594,15 @@ pub struct Scheduler {
     next_invoke_answer: u32,
     pattern_cache: Vec<(f64, Vec<Vec<f64>>)>,
     hooks: [Option<Rc<[PhaseHook]>>; Phase::COUNT],
+    /// The hooks added with [`Scheduler::add_hook`], which cannot say when they have nothing to do: while there is one, no frame
+    /// is skipped ([`skip_idle`])
+    opaque_hooks: usize,
+    /// What the hooks added with [`Scheduler::add_idle_hook`] say of a frame with nothing else to do
+    idle_hooks: Vec<IdleHook>,
+    /// Context.Advance's wait: the harness's thread (its address) and when the wait ends ([`skip_idle`])
+    advance: Option<(usize, f64)>,
+    /// Whether Context.Advance skips the frames with nothing to do (REE_ADVANCE_SKIP=0: it steps each, as task.wait does)
+    advance_skip: bool,
 
     /// The Luau main thread (Scheduler.MainThread): resumptions made from it are top-level
     main_thread: Option<usize>,
@@ -786,6 +806,10 @@ impl Scheduler {
             next_invoke_answer: 0,
             pattern_cache: Vec::new(),
             hooks: [const { None }; Phase::COUNT],
+            opaque_hooks: 0,
+            idle_hooks: Vec::new(),
+            advance: None,
+            advance_skip: crate::env_track::var(crate::env_track::Key::REE_ADVANCE_SKIP).as_deref() != Some("0"),
             main_thread: None,
             track_build: false,
             build_clock: false,
@@ -842,7 +866,21 @@ impl Scheduler {
         scheduler
     }
 
+    /// A frame phase's hook. It says nothing of when it is idle, so the run steps every frame from then on, Context.Advance's too
+    /// ([`Self::add_idle_hook`]).
     pub fn add_hook(&mut self, phase: Phase, hook: PhaseHook) {
+        self.opaque_hooks += 1;
+        self.push_hook(phase, hook);
+    }
+
+    /// A frame phase's hook that says when it has nothing to do: Context.Advance skips a frame only while every such hook is idle
+    /// ([`skip_idle`])
+    pub fn add_idle_hook(&mut self, phase: Phase, hook: PhaseHook, idle: IdleHook) {
+        self.idle_hooks.push(idle);
+        self.push_hook(phase, hook);
+    }
+
+    fn push_hook(&mut self, phase: Phase, hook: PhaseHook) {
         let slot = &mut self.hooks[phase as usize];
         let mut list = slot.as_deref().map(<[PhaseHook]>::to_vec).unwrap_or_default();
         list.push(hook);
@@ -1074,6 +1112,14 @@ impl Scheduler {
             }
         }
         now + self.clock_drift
+    }
+
+    /// Whether the work clock stands where a frame with no work leaves it ([`skip_idle`]): every charge taken in, no busy-loop drift,
+    /// no step that started late or Heartbeat dt left for the next frame, and nothing read past the frame's time
+    fn steady(&self) -> bool {
+        let vm = self.vm_counters.is_none_or(|counters| crate::cost::luau(unsafe { &*counters }) == self.vm_charged);
+        let base = self.now + self.stretch;
+        self.charging && self.work.get() == 0.0 && vm && self.clock_drift == 0.0 && self.late == [0.0; 3] && self.beat.is_none() && self.cpu <= base && self.carry <= base
     }
 
     /// [`Self::elapsed`] without the drift of a clock read: the virtual time plus the script work charged.
@@ -1432,12 +1478,14 @@ impl Scheduler {
 
     // Timers
 
-    fn schedule(&mut self, legacy: bool, kind: TimerKind, delay: f64, thread: LuaThread, args: Vec<Value>, started: f64) {
+    /// Schedules a timer `delay` after `started` and returns when it is due
+    fn schedule(&mut self, legacy: bool, kind: TimerKind, delay: f64, thread: LuaThread, args: Vec<Value>, started: f64) -> f64 {
         self.timer_sequence += 1;
         // NaN and negative delays resume at the next Heartbeat
         let wait = if delay.is_nan() { 0.0 } else { delay.max(0.0) };
+        let due = started + wait;
         let timer = Timer {
-            due: started + wait,
+            due,
             sequence: self.timer_sequence,
             thread,
             args,
@@ -1450,6 +1498,7 @@ impl Scheduler {
         } else {
             self.timers.push(timer);
         }
+        due
     }
 
     /// A thread an engine call parks on the task queue for `delay` (EditableMesh's load), counted from the moment of the call
@@ -1498,6 +1547,15 @@ impl Scheduler {
     pub fn schedule_call(&mut self, kind: TimerKind, delay: f64, thread: LuaThread, args: Vec<Value>) {
         let started = self.call_time();
         self.schedule(false, kind, delay, thread, args, started);
+    }
+
+    /// Context.Advance's wait: task.wait's ([`Self::schedule_call`]), during which the run skips the frames with nothing to do
+    /// ([`skip_idle`])
+    pub(crate) fn schedule_advance(&mut self, delay: f64, thread: LuaThread) {
+        let address = thread.to_pointer() as usize;
+        let started = self.call_time();
+        let due = self.schedule(false, TimerKind::Wait, delay, thread, Vec::new(), started);
+        self.advance = Some((address, due));
     }
 
     fn legacy_delay(&self, duration: Option<f64>) -> f64 {
@@ -3977,6 +4035,125 @@ pub fn run_until(lua: &Lua, engine: &Rc<Engine>, until: f64) -> LuaResult<()> {
         }
         step(lua, engine, None)?;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The frames [`skip_idle`] skipped on this thread (advance_tests.rs)
+    pub(crate) static SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Context.Advance (record/run.rs): while the harness waits in it, skips as many of the frames of `deltas` (each frame's length, in
+/// order) as would do nothing, and returns how many. The clocks move as stepping those frames would have moved them: time(),
+/// os.clock, os.time, DateTime, tick, elapsedTime, GetServerTimeNow, Workspace.DistributedGameTime, and the frame and Heartbeat
+/// counts. A frame does nothing when [`frame_idle`] says so and no timer is due by its resumptions (a task.wait, task.delay, legacy
+/// wait / delay / spawn thread, Debris item, or WaitForChild timeout, Context.Advance's own wait among them).
+pub fn skip_idle(lua: &Lua, engine: &Rc<Engine>, deltas: impl IntoIterator<Item = f64>) -> u32 {
+    let Some(most) = frame_idle(engine) else { return 0 };
+    let (skipped, cold, hooks) = {
+        let mut state = engine.state.borrow_mut();
+        let sched = &mut state.sched;
+        let Some((_, ends)) = sched.advance else { return 0 };
+        let tops = [sched.timers.peek().map(|timer| timer.due), sched.legacy_timers.peek().map(|timer| timer.due), sched.engine_timers.peek().map(|timer| timer.due)];
+        let due = tops.into_iter().flatten().fold(ends, f64::min);
+        let (mut now, mut began, mut skipped) = (sched.now, sched.now, 0u32);
+        for delta in deltas.into_iter().take(most as usize) {
+            // (as step_frame and heartbeat_timers move `now`, and a timer runs where it is due by the phase's time: run_timers_in)
+            let at = now + delta;
+            if due <= at + sched.stretch + 1e-9 {
+                break;
+            }
+            (began, now) = (now, at);
+            skipped += 1;
+        }
+        if skipped == 0 {
+            return 0;
+        }
+        #[cfg(test)]
+        SKIPPED.with(|total| total.set(total.get() + u64::from(skipped)));
+        // The work clock over frames with no work in them (frame_idle: none waits), in closed form: each frame's start takes in what
+        // the last one left (begin_frame_work), a running game's opens on its own time (open_frame) and its readings find it there
+        if sched.runs_on_work() {
+            sched.carry = f64::NEG_INFINITY;
+            sched.cpu = now + sched.stretch;
+        } else {
+            sched.carry = sched.carry.max(sched.cpu).max(began + sched.stretch);
+            sched.cpu = f64::NEG_INFINITY;
+        }
+        sched.frame_length = now - began;
+        sched.over = 0.0;
+        sched.now = now;
+        sched.heartbeat_count += u64::from(skipped);
+        sched.frame += u64::from(skipped);
+        sched.phase_clock_calls = 0;
+        sched.last_clock = f64::NEG_INFINITY;
+        let frame = sched.frame;
+        sched.touched.borrow_mut().begin_frame(frame);
+        (skipped, sched.cold_tracking, sched.idle_hooks.clone())
+    };
+    // (each render step begins a frame of the VM's cold touches, the first one that interprets scripts starting them: render)
+    let mut frames = skipped;
+    if !cold {
+        start_cold_tracking(lua, engine);
+        frames -= 1;
+    }
+    if engine.state.borrow().sched.cold_tracking {
+        for _ in 0..frames {
+            crate::cost::cold_frame(lua);
+        }
+    }
+    crate::services::freeze_heartbeat(engine);
+    super::lua::raw::skip_collect_frames(engine, skipped);
+    for hook in &hooks {
+        if let Some(skipped_frames) = &hook.skipped {
+            skipped_frames(engine, u64::from(skipped));
+        }
+    }
+    skipped
+}
+
+/// Whether the next frame would do nothing but move the clocks, its timers aside ([`skip_idle`]). It does nothing when all of these
+/// hold:
+/// - Context.Advance's wait goes on
+/// - the run is a server's with physics off and no profile, its frames the ideal clock's
+/// - nothing is queued for the frame's start, its flushes, or its log
+/// - the work clock has taken in everything charged
+/// - no player leaves or loads, and no tool's grip, style pass, or parallel work is due
+/// - every frame hook says it is idle (RunService's, TweenService's, the cameras', the movers', and the input actions')
+///
+/// Returns how many frames may go before the next collection of parentless instances, or None for a frame that does something.
+/// A client's frame and an edit run's are never skipped.
+fn frame_idle(engine: &Rc<Engine>) -> Option<u32> {
+    if !engine.options.server() || engine.options.physics || engine.peer.borrow().is_some() || engine.loopback().is_some() {
+        return None;
+    }
+    if crate::profiler::active() || profile::active() || crate::boundary::active() || crate::luau_profile::active_here() {
+        return None;
+    }
+    let hooks = {
+        let state = engine.state.borrow();
+        let sched = &state.sched;
+        // (Context.Advance's thread still waits in it: a wait task.cancel ended does not)
+        let (thread, _) = sched.advance?;
+        if !sched.advance_skip || sched.task_states.get(&thread) != Some(&"waiting") {
+            return None;
+        }
+        if sched.edit_mode || sched.recorded.is_some() || sched.display_beat_clock.is_some() || sched.display_interval_index.is_some() || sched.track_build || sched.build_clock || sched.captured || sched.handlers_pending || !matches!(sched.clock_tape, ClockTape::Off) || sched.opaque_hooks > 0 {
+            return None;
+        }
+        let waiting = !sched.deferred.is_empty() || !sched.held.is_empty() || !sched.log_queue.is_empty() || !sched.log_early.is_empty() || !sched.child_answers.is_empty() || !sched.pathfinding.is_empty() || !sched.stand_ins.is_empty() || !sched.invoke_answers.is_empty();
+        if waiting || !sched.steady() {
+            return None;
+        }
+        if !crate::services::players::idle(&state) || state.collection.tools.has_outgoing() || state.sounds.characters.is_some() || !crate::styles::pass_idle(&state) {
+            return None;
+        }
+        sched.idle_hooks.clone()
+    };
+    if super::lua::actors::parallel_waiting(engine) || !hooks.iter().all(|hook| (hook.idle)(engine)) {
+        return None;
+    }
+    Some(super::lua::raw::frames_before_collect(engine))
 }
 
 // Instance references held by queued work: lua::raw::collect keeps these instances alive.

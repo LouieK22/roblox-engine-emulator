@@ -1257,10 +1257,12 @@ pub fn install(engine: &Rc<Engine>, behaviors: &mut Behaviors) {
     // (a server's tween step runs in the mode its scripts flush in, as a server's engine does: float_mode::flushing; a step with
     // nothing to do leaves the mode alone)
     let server = engine.options.server();
-    engine.state.borrow_mut().sched.add_hook(Phase::TweenStep, Rc::new(move |lua, engine, delta| {
+    let listed = shared.clone();
+    let idle = crate::scheduler::IdleHook { idle: Rc::new(move |_| { let held = listed.borrow(); held.displaced.is_empty() && held.active.is_empty() }), skipped: None };
+    engine.state.borrow_mut().sched.add_idle_hook(Phase::TweenStep, Rc::new(move |lua, engine, delta| {
         let busy = server && { let held = shared.borrow(); !(held.displaced.is_empty() && held.active.is_empty()) };
         if busy { crate::lua::float_mode::flushing(|| step_tweens(lua, engine, &shared, delta)) } else { step_tweens(lua, engine, &shared, delta) }
-    }));
+    }), idle);
 }
 
 #[cfg(test)]

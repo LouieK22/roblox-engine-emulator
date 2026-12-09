@@ -1499,6 +1499,13 @@ pub fn arrivals(engine: &Rc<Engine>) {
     }
 }
 
+/// Whether the Animator step has nothing to do: no asset to arrive, no track to step (scheduler.rs skip_idle)
+pub fn idle(engine: &Engine) -> bool {
+    let Some((shared, _)) = engine.extension::<AnimationExtension>().and_then(|found| found.state.borrow().clone()) else { return true };
+    let animations = shared.borrow();
+    animations.pending.is_empty() && animations.active.is_empty()
+}
+
 /// The Animator step (play mode, after PreAnimation): every active track advances by `delta`, then
 /// each animator writes its rig's blended pose.
 pub fn step(engine: &Rc<Engine>, delta: f64) {
