@@ -4637,12 +4637,18 @@ end
 /// first letter lower-cased, the value read while replaced and called later or through pcall, from a module the harness requires and
 /// from a game script. The handler runs on the caller's thread and yields, and the error it raises reaches the caller as it was
 /// raised. A second replacement takes over (a value read under the first calls it) and the first spy stops recording. Restore puts
-/// back the engine's method, for the value read while replaced too: a Luau stub (GetSecret) or a stand-in (GetPredictionStatus). An
-/// inline Instance method is replaced on its instance alone. A target that is no Instance, a method its class lacks, and a handler that is no function raise.
+/// back the engine's method, for the value read while replaced too: GetSecret answers as it did before any replacement, and a
+/// stand-in (GetPredictionStatus) answers its stand-in again. An inline Instance method is replaced on its instance alone. A target
+/// that is no Instance, a method its class lacks, and a handler that is no function raise.
 #[test]
 fn a_harness_replaces_one_instances_method() {
     let harness = r##"return function(Context)
 	local Http = game:GetService("HttpService")
+	local function Answer(...)
+		local Ok, Result = pcall(...)
+		return `{Ok} {Result}`
+	end
+	local Engine = Answer(Http.GetSecret, Http, "z")
 	local Spy = Context.Replace(Http, "GetSecret", function(Self, Name)
 		local Waited = task.wait(0.05)
 		return `{Name} {Self == Http} {Waited > 0}`
@@ -4666,7 +4672,7 @@ fn a_harness_replaces_one_instances_method() {
 	end)
 	print("thrown", select(2, pcall(function() return Http:GetSecret("x") end)) == Thrown, select(2, pcall(Read, Http, "y")) == Thrown, #Spy.Calls, #Second.Calls)
 	Second:Restore()
-	print("restored", select(2, pcall(function() return Http:GetSecret("z") end)), select(2, pcall(Read, Http, "z")), Read ~= Http.GetSecret, #Second.Calls)
+	print("restored", Answer(function() return Http:GetSecret("z") end) == Engine, Answer(Read, Http, "z") == Engine, Read ~= Http.GetSecret, #Second.Calls)
 	local Run = game:GetService("RunService")
 	local Status = Context.Replace(Run, "GetPredictionStatus", function(_, Target) return "handled " .. Target.Name end)
 	local Replaced = Run.GetPredictionStatus
@@ -4698,7 +4704,7 @@ end
             "game g true true",
             "calls a b c d e g",
             "thrown true true 6 2",
-            "restored Can't find secret with given key Can't find secret with given key true 2",
+            "restored true true true 2",
             "stand-in handled Workspace handled Workspace 2",
             "stand-in restored Enum.PredictionStatus.Authoritative Enum.PredictionStatus.Authoritative",
             "inline handled Kid Kid Kid Folder true",
