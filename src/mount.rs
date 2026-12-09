@@ -190,6 +190,12 @@ pub(crate) fn begin_project_with_prescan(
             }
         }
     }
+    // (after the snapshots, so --http-enabled wins over a place's saved setting)
+    if engine.options.http_enabled.is_some()
+        && let Ok(http) = services::get_service(engine, game, "HttpService")
+    {
+        project::mount_http(engine, http, engine.options.http_enabled);
+    }
 
     mounting.phase(engine, "snapshots");
     // (a directory several of these mount lists their entries as one listing would: project::merge_listed)

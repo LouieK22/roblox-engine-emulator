@@ -1415,6 +1415,9 @@ mod tests {
         let mut server = job.clone();
         server.extend(["--run-context".to_string(), "server".to_string()]);
         assert!(!key.serves(&prepare::Keys::of(&server, true)), "a client's prepared run serves no server job");
+        let mut http = job.clone();
+        http.extend(["--http-enabled".to_string(), "true".to_string()]);
+        assert!(!key.serves(&prepare::Keys::of(&http, true)));
 
         // a Prepare that yields parks nothing, and runs as before
         let waits = root.join("Waits.luau");
