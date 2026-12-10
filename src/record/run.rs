@@ -1831,6 +1831,8 @@ fn step_frames(lua: &Lua, engine: &Rc<Engine>, args: &RecordArgs, recorder: Opti
                 return Ok(true);
             }
             resume_between(lua, engine, checkpoint)?;
+            // (the harness ran between frames: what it wrote is for the next frame to take in)
+            quiet = false;
         }
         // a script printed `@done` (crate::output::DONE): the run ends with the frame it was printed in
         if engine.state.borrow().output.done {

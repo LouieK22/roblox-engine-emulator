@@ -132,6 +132,40 @@ fn advance_prints_what_stepping_every_frame_prints() {
     }
 }
 
+/// Harness code resumed between frames (after Context.FrameCheckpoint) writes just before its Advance: the next frame steps all the
+/// same, as the one after a write in a frame does. Here it files the parts the harness made in the spatial index, so A, moved away and
+/// back before the query, comes after B in the query's answer. (With a frozen clock, nothing else makes that frame step.)
+#[test]
+fn advance_steps_the_frame_after_a_write_between_frames() {
+    let harness = r#"
+return function(Context)
+	task.wait()
+	Context.FrameCheckpoint()
+	local A = Instance.new("Part")
+	A.Name = "A"
+	A.Anchored = true
+	A.Parent = workspace
+	local B = Instance.new("Part")
+	B.Name = "B"
+	B.Anchored = true
+	B.Position = Vector3.new(1, 0, 0)
+	B.Parent = workspace
+	-- (a legacy delay resumes at the frame's start, before the step that files what waits)
+	delay(1, function()
+		A.Position = Vector3.new(500, 0, 0)
+		A.Position = Vector3.new(0.5, 0, 0)
+		local Names = {}
+		for _, Found in workspace:GetPartBoundsInBox(CFrame.new(), Vector3.new(10, 10, 10)) do
+			table.insert(Names, Found.Name)
+		end
+		Clocks("found " .. table.concat(Names, " "))
+	end)
+	Clocks(string.format("advanced %.17g", Advance(600)))
+end
+"#;
+    assert_advance_matches_wait("between", harness);
+}
+
 #[test]
 fn only_the_harness_thread_advances() {
     let harness = r#"
