@@ -25,8 +25,8 @@ return function(Context)
 		end
 	end)
 	task.spawn(function() Clocks("child " .. tostring(workspace:WaitForChild("Nothing", 70))) end)
-	Clocks(string.format("advanced %.17g", Context.Advance(600)))
-	local Ok, Elapsed = pcall(Context.Advance, 10)
+	Clocks(string.format("advanced %.17g", Advance(600)))
+	local Ok, Elapsed = pcall(Advance, 10)
 	Clocks(string.format("again %s %.17g", tostring(Ok), Elapsed))
 end
 "#;
@@ -43,7 +43,7 @@ return function(Context)
 		end
 	end)
 	task.delay(200, function() Clocks(string.format("waited %.17g", RunService.Heartbeat:Wait())) end)
-	Clocks(string.format("advanced %.17g", Context.Advance(600)))
+	Clocks(string.format("advanced %.17g", Advance(600)))
 end
 "#;
 
@@ -58,7 +58,7 @@ return function(Context)
 		Event.Event:Connect(function(Value) Clocks("event " .. Value) end)
 		Event:Fire("fired")
 	end)
-	Clocks(string.format("advanced %.17g", Context.Advance(600)))
+	Clocks(string.format("advanced %.17g", Advance(600)))
 end
 "#;
 
@@ -71,7 +71,7 @@ return function(Context)
 		Tween.Completed:Connect(function(State) Clocks("tween " .. tostring(State) .. " " .. Value.Value) end)
 		Tween:Play()
 	end)
-	Clocks(string.format("advanced %.17g", Context.Advance(600)))
+	Clocks(string.format("advanced %.17g", Advance(600)))
 end
 "#;
 
@@ -82,13 +82,13 @@ return function(Context)
 	Part.Parent = workspace
 	Part.Destroying:Connect(function() Clocks("destroying") end)
 	game:GetService("Debris"):AddItem(Part, 500)
-	Clocks(string.format("advanced %.17g %s", Context.Advance(600), tostring(Part.Parent)))
+	Clocks(string.format("advanced %.17g %s", Advance(600), tostring(Part.Parent)))
 end
 "#;
 
-/// `ree run --run-context server --studio false --seconds 700` of `harness` with REE_ADVANCE_SKIP and REE_FROZEN_CLOCK as given:
-/// its output lines (`time kind message`), its frame count, and how many frames it skipped
-fn run_server(name: &str, harness: &str, skip: bool, frozen: bool) -> (Vec<String>, u64, u64) {
+/// `ree run --run-context server --studio false --seconds 700` of `harness`, with REE_FROZEN_CLOCK as given: its output lines
+/// (`time kind message`), its frame count, and how many frames it skipped
+fn run_server(name: &str, harness: &str, frozen: bool) -> (Vec<String>, u64, u64) {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("ree-advance-{name}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(dir.join("empty")).unwrap();
@@ -98,7 +98,7 @@ fn run_server(name: &str, harness: &str, skip: bool, frozen: bool) -> (Vec<Strin
         .iter()
         .map(|word| word.to_string())
         .collect();
-    let job = env_track::Job::new([("REE_ADVANCE_SKIP", Some(if skip { "1" } else { "0" })), ("REE_FROZEN_CLOCK", frozen.then_some("1"))]).unwrap();
+    let job = env_track::Job::new([("REE_FROZEN_CLOCK", frozen.then_some("1"))]).unwrap();
     let _job = env_track::enter(Some(job));
     let before = crate::scheduler::SKIPPED.with(std::cell::Cell::get);
     let summary = run::parse(&words, false).and_then(|args: RecordArgs| run::run_only(&args, &Host::default())).unwrap_or_else(|error| panic!("{error}"));
@@ -108,18 +108,27 @@ fn run_server(name: &str, harness: &str, skip: bool, frozen: bool) -> (Vec<Strin
     (lines, summary["frames"].as_u64().unwrap(), skipped)
 }
 
+/// Runs `harness` with its `Advance` bound to Context.Advance and again to task.wait, which steps every frame, with the clock frozen and
+/// running: each pair must print the same lines at the same times in as many frames, the Advance run skipping more than 30,000. (The
+/// binding is made at the harness's start, before the first frame charges any work: a call of `Context.Advance` and one of `task.wait`
+/// compile to different instructions, which the work clock prices differently.)
+fn assert_advance_matches_wait(name: &str, harness: &str) {
+    let bound = |to: &str| harness.replacen("return function(Context)\n", &format!("return function(Context)\n\tlocal Advance = {to}\n"), 1);
+    for frozen in [true, false] {
+        let (stepped, stepped_frames, none) = run_server(name, &bound("task.wait"), frozen);
+        let (skipping, skipping_frames, skipped) = run_server(name, &bound("Context.Advance"), frozen);
+        assert_eq!(none, 0, "{name}: task.wait skipped frames");
+        assert!(skipped > 30_000, "{name} (frozen {frozen}): only {skipped} frames skipped");
+        assert_eq!(skipping, stepped, "{name} (frozen {frozen})");
+        assert_eq!(skipping_frames, stepped_frames, "{name} (frozen {frozen})");
+        assert!(stepped.iter().any(|line| line.contains("advanced 600")), "{name}: {stepped:#?}");
+    }
+}
+
 #[test]
 fn advance_prints_what_stepping_every_frame_prints() {
     for (name, harness) in [("timers", TIMERS), ("heartbeat", HEARTBEAT), ("deferred", DEFERRED), ("tweens", TWEENS), ("debris", DEBRIS)] {
-        for frozen in [true, false] {
-            let (stepped, stepped_frames, none) = run_server(name, harness, false, frozen);
-            let (skipping, skipping_frames, skipped) = run_server(name, harness, true, frozen);
-            assert_eq!(none, 0, "{name}: REE_ADVANCE_SKIP=0 skipped frames");
-            assert!(skipped > 30_000, "{name} (frozen {frozen}): only {skipped} frames skipped");
-            assert_eq!(skipping, stepped, "{name} (frozen {frozen})");
-            assert_eq!(skipping_frames, stepped_frames, "{name} (frozen {frozen})");
-            assert!(stepped.iter().any(|line| line.contains("advanced 600 ")), "{name}: {stepped:#?}");
-        }
+        assert_advance_matches_wait(name, harness);
     }
 }
 
@@ -134,7 +143,7 @@ return function(Context)
 	print("argument", pcall(Context.Advance, "x"))
 end
 "#;
-    let (lines, _, _) = run_server("callers", harness, true, true);
+    let (lines, _, _) = run_server("callers", harness, true);
     let refused = "Context.Advance: only the harness's thread may call it";
     assert_eq!(lines[0], format!("0.0 print spawned false {refused}"));
     // (raised at the caller's line, as task.wait's errors are)

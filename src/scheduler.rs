@@ -601,8 +601,6 @@ pub struct Scheduler {
     idle_hooks: Vec<IdleHook>,
     /// Context.Advance's wait: the harness's thread (its address) and when the wait ends ([`skip_idle`])
     advance: Option<(usize, f64)>,
-    /// Whether Context.Advance skips the frames with nothing to do (REE_ADVANCE_SKIP=0: it steps each, as task.wait does)
-    advance_skip: bool,
 
     /// The Luau main thread (Scheduler.MainThread): resumptions made from it are top-level
     main_thread: Option<usize>,
@@ -809,7 +807,6 @@ impl Scheduler {
             opaque_hooks: 0,
             idle_hooks: Vec::new(),
             advance: None,
-            advance_skip: crate::env_track::var(crate::env_track::Key::REE_ADVANCE_SKIP).as_deref() != Some("0"),
             main_thread: None,
             track_build: false,
             build_clock: false,
@@ -4135,7 +4132,7 @@ fn frame_idle(engine: &Rc<Engine>) -> Option<u32> {
         let sched = &state.sched;
         // (Context.Advance's thread still waits in it: a wait task.cancel ended does not)
         let (thread, _) = sched.advance?;
-        if !sched.advance_skip || sched.task_states.get(&thread) != Some(&"waiting") {
+        if sched.task_states.get(&thread) != Some(&"waiting") {
             return None;
         }
         if sched.edit_mode || sched.recorded.is_some() || sched.display_beat_clock.is_some() || sched.display_interval_index.is_some() || sched.track_build || sched.build_clock || sched.captured || sched.handlers_pending || !matches!(sched.clock_tape, ClockTape::Off) || sched.opaque_hooks > 0 {

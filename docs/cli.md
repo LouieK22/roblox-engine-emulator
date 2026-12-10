@@ -64,7 +64,7 @@ A harness is a `ModuleScript` mounted at `ReplicatedStorage.RURFixtures.<name>` 
 | `Context.Checkpoint()` | Marks the end of deterministic setup (must be called on the harness thread before first yield). Allows `ree serve` to pre-warm up to this point for future runs. |
 | `Context.FrameCheckpoint()` | Post-yield checkpoint for setups that boot across frames (e.g., server startup in `Prepare`); pauses the harness and resumes before the next frame so `ree serve` can cache `ree run` up to that point for matching `--fps`/`--frame-times`. |
 | `Context.ProfilePhase(Name)` | Marks a named profiling phase boundary (e.g., `"steady"`), capturing heap snapshots and phase counters. |
-| `Context.Advance(Seconds)` | (The harness's thread only, in a `pcall` too) Waits as `task.wait(Seconds)` does and returns what it returns. On a server run without physics, frames in which nothing would run or change are skipped while it waits, the clocks moving as stepping them would; the Output is the same. `REE_ADVANCE_SKIP=0` steps every frame. |
+| `Context.Advance(Seconds)` | (The harness's thread only, in a `pcall` too) Waits as `task.wait(Seconds)` does and returns what it returns. On a server run without physics, frames in which nothing would run or change are skipped while it waits, the clocks moving as stepping them would; the Output is the same. |
 | `Context.WorkSeconds()` | Returns deterministic script work charged so far in Studio seconds (independent of host CPU speed). |
 | `Context.ReseedRandoms(Seed)` | Reseeds all live `Random` objects deterministically from `Seed` + creation order; returns the count reseeded. |
 | `Context.SetRandomSeed(Seed)` | Reseeds `math.random` and subsequent unseeded `Random.new()` calls. |
@@ -733,5 +733,5 @@ Many variables retain `RUR_*` names for compatibility with `rur` tooling (full l
 | `REE_PROFILE`, `REE_PROFILE_OUT`, `REE_PROFILE_COUNTERS`, `REE_HW_COUNTERS`, `REE_HW_PIN` | Profiling & hardware counter controls |
 | `REE_SCRIPT_TIMEOUT`, `REE_MAX_SCRIPT_TIMEOUTS`, `REE_MAX_WALL_SECONDS`, `REE_PARENT_WATCH` | Watchdog & limit controls |
 | `REE_HOST_CALL`, `REE_HOST_TOKEN` | The program a harness's `Context.HostCall` talks to: its numeric loopback `ip:port` and the token sent first (read once and taken out of the environment at start; "Talking to the program that started the run") |
-| `REE_DEVICE` (the client profile's `device.kind`), `REE_TIMING_CHECK`, `REE_TIMING_PROBES`, `REE_FROZEN_CLOCK`, `REE_ADVANCE_SKIP` (`0`: `Context.Advance` steps every frame), `REE_SERVE_WORKERS`, `REE_SERVE_IDLE`, `REE_SERVICE_LINK`, `REE_ASSET_WORKER`, `REE_ASSET_WORKER_ARGS`, `REE_VIEW_COLOR` | Runtime, service, and viewer controls |
+| `REE_DEVICE` (the client profile's `device.kind`), `REE_TIMING_CHECK`, `REE_TIMING_PROBES`, `REE_FROZEN_CLOCK`, `REE_SERVE_WORKERS`, `REE_SERVE_IDLE`, `REE_SERVICE_LINK`, `REE_ASSET_WORKER`, `REE_ASSET_WORKER_ARGS`, `REE_VIEW_COLOR` | Runtime, service, and viewer controls |
 | `REE_LOCALIZED_PLACES`, `REE_MATCH_PLACES` | Place IDs with extra client localization/geometry write costs ([engine.md](engine.md)) |

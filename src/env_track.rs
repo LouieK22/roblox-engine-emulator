@@ -44,7 +44,6 @@ macro_rules! keys {
 
 // One key a line, in name order (a new switch is a new line: merges of two new switches never conflict).
 keys! {
-    REE_ADVANCE_SKIP,
     REE_AERO,
     REE_AERO_SHIELD,
     REE_AERO_SHIELD_LAG,
