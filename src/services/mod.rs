@@ -64,7 +64,7 @@ use super::{
         Args, Flow, Ret, convert, enum_item_value, instance::fire_immediate_costing, instance::set_property,
         instance_value, none, raise, signal_value, values,
     },
-    scheduler::Phase,
+    scheduler::{IdleHook, Phase},
     signal::SignalId,
     value::{Str, Value},
 };
@@ -1535,7 +1535,9 @@ fn install_run_service(engine: &Rc<Engine>, behaviors: &mut Behaviors, reflectio
         })));
         let mut state = engine.state.borrow_mut();
         let hook_steps = steps;
-        state.sched.add_hook(Phase::RenderStep, Rc::new(move |lua, engine, delta| {
+        // (a server's render step does nothing, and a client's frames are never skipped)
+        let server_idle = || IdleHook { idle: Rc::new(move |_| server), skipped: None };
+        state.sched.add_idle_hook(Phase::RenderStep, Rc::new(move |lua, engine, delta| {
             if server {
                 return Ok(());
             }
@@ -1563,16 +1565,29 @@ fn install_run_service(engine: &Rc<Engine>, behaviors: &mut Behaviors, reflectio
                 }
             }
             Ok(())
-        }));
-        state.sched.add_hook(Phase::RenderEvents, Rc::new(move |lua, engine, delta| {
+        }), server_idle());
+        state.sched.add_idle_hook(Phase::RenderEvents, Rc::new(move |lua, engine, delta| {
             if server {
                 return Ok(());
             }
             fire_frame_event(lua, engine, K::RenderStepped as NameId, &[Value::Number(delta)])?;
             fire_frame_event(lua, engine, K::PreRender as NameId, &[Value::Number(delta)])
-        }));
+        }), server_idle());
         let sim_bindings = step_bindings;
-        state.sched.add_hook(Phase::Simulation, Rc::new(move |lua, engine, delta| {
+        let (idle_bindings, skipped_bindings) = (sim_bindings.clone(), sim_bindings.clone());
+        let simulation_hook_idle = IdleHook {
+            idle: Rc::new(move |engine| {
+                let bindings = idle_bindings.borrow();
+                bindings.animation.is_empty() && bindings.simulation.is_empty() && simulation_idle(engine)
+            }),
+            // (the step bindings count the simulation steps, and DistributedGameTime takes each one's time())
+            skipped: Some(Rc::new(move |engine, frames| {
+                skipped_bindings.borrow_mut().steps += frames;
+                let mut state = engine.state.borrow_mut();
+                state.sched.game_time = Some(state.sched.time());
+            })),
+        };
+        state.sched.add_idle_hook(Phase::Simulation, Rc::new(move |lua, engine, delta| {
             let now = engine.state.borrow().sched.time();
             // The sound step: loads due, natural ends and loops, their events at a resumption point of their own before PreAnimation's
             // handlers (measured, a 0.747 headless client: Ended and DidLoop after the PreRender handlers, before PreAnimation's; a
@@ -1655,14 +1670,45 @@ fn install_run_service(engine: &Rc<Engine>, behaviors: &mut Behaviors, reflectio
                 super::lua::actors::parallel_point(lua, engine)?;
             }
             Ok(())
-        }));
-        state.sched.add_hook(Phase::Heartbeat, Rc::new(|lua, engine, delta| {
+        }), simulation_hook_idle);
+        let heartbeat_idle = IdleHook { idle: Rc::new(|engine| !engine.options.physics && frame_events_idle(engine, &[K::Heartbeat as NameId])), skipped: None };
+        state.sched.add_idle_hook(Phase::Heartbeat, Rc::new(|lua, engine, delta| {
             let _point = super::scheduler::resumption_point(engine);
             fire_frame_event(lua, engine, K::Heartbeat as NameId, &[Value::Number(delta)])?;
             if engine.options.physics { crate::world::physics::events::heartbeat(engine); }
             super::scheduler::flush_deferred(lua, engine)
-        }));
+        }), heartbeat_idle);
     }
+}
+
+/// Whether RunService's simulation step would do nothing but count its step and take DistributedGameTime's value, with physics off
+/// (scheduler.rs skip_idle): no sound, audio, animation, Humanoid, joint or falling part to step, no handler of its events or of
+/// DistributedGameTime's change, no BulkMoveTo held for it. The step bindings are its hook's to check.
+fn simulation_idle(engine: &Engine) -> bool {
+    if engine.options.physics || crate::world::sound::due(engine) || audio::due(engine) || !crate::animation::idle(engine) {
+        return false;
+    }
+    let frame_events = [K::PreAnimation as NameId, K::Stepped as NameId, K::PreSimulation as NameId, K::PostSimulation as NameId];
+    if !frame_events_idle(engine, &frame_events) {
+        return false;
+    }
+    let state = engine.state.borrow();
+    let workspace = engine.world().workspace;
+    let game_time_heard = state.dom.at(workspace).cold().signals.as_deref().is_some_and(|signals| {
+        [signals.event(K::Changed as NameId), signals.property(K::DistributedGameTime as NameId)].into_iter().flatten().any(|signal| state.signals.has_handlers(signal))
+    });
+    !game_time_heard
+        && crate::world::humanoid::idle(&state)
+        && crate::world::joints::idle(&state)
+        && crate::world::gravity::idle(&state)
+        && crate::world::broadphase::idle(&state)
+}
+
+/// Whether none of RunService's `events` has a handler (a connection or a waiting thread)
+fn frame_events_idle(engine: &Engine, events: &[NameId]) -> bool {
+    let state = engine.state.borrow();
+    let Some(signals) = run_service_in(&state, engine.world().game).and_then(|run_service| state.dom.at(run_service).cold().signals.as_deref()) else { return true };
+    events.iter().filter_map(|&event| signals.event(event)).all(|signal| !state.signals.has_handlers(signal))
 }
 
 /// A playing client's core GUI switches, what Roblox's own GUI shows (StarterGui:SetCoreGuiEnabled, SetCore("TopbarEnabled")): the

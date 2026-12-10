@@ -334,8 +334,9 @@ pub(super) fn install(engine: &Rc<Engine>) -> Option<Movers> {
     let movers = Rc::new(RefCell::new(registry));
     // In both 0.747 rocket-signal-phase takes the client and server each delivered
     // four callbacks. A listener added during Heartbeat received the crossing.
-    let pending = movers.clone();
-    engine.state.borrow_mut().sched.add_hook(crate::scheduler::Phase::Heartbeat, Rc::new(move |_, engine, _| {
+    let (pending, quiet) = (movers.clone(), movers.clone());
+    let idle = crate::scheduler::IdleHook { idle: Rc::new(move |_| quiet.borrow().pending_signals.is_empty()), skipped: None };
+    engine.state.borrow_mut().sched.add_idle_hook(crate::scheduler::Phase::Heartbeat, Rc::new(move |_, engine, _| {
         let mut registry = pending.borrow_mut();
         if !registry.pending_signals.is_empty() {
             let name = registry.layout.keys.reached;
@@ -345,7 +346,7 @@ pub(super) fn install(engine: &Rc<Engine>) -> Option<Movers> {
             }
         }
         Ok(())
-    }));
+    }), idle);
     let mut hooks = engine.hooks.borrow_mut();
     let group = movers.clone();
     hooks.hierarchy_changed.push(Box::new(move |state, id, _, _| {

@@ -136,6 +136,11 @@ impl Starting {
         (self.play, self.server) = (play, server);
     }
 
+    /// Whether no player's connection waits to end at the next network step ([`end_connections`])
+    pub(crate) fn idle(&self) -> bool {
+        self.left.is_empty()
+    }
+
     /// Whether `id` holds starting children that are not made yet ([`make`])
     #[inline]
     pub fn waits(&self, id: InstanceId) -> bool {

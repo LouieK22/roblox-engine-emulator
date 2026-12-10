@@ -643,12 +643,13 @@ pub(super) fn install(engine: &Rc<Engine>, behaviors: &mut Behaviors, camera_cla
     drop(hooks);
     // InterpolationFinished, after the PreRender handlers (and what they deferred)
     if let Some(finished) = finished {
-        engine.state.borrow_mut().sched.add_hook(crate::scheduler::Phase::PreRender, Rc::new(move |_, engine, _| {
+        let idle = crate::scheduler::IdleHook { idle: Rc::new(|engine| engine.state.borrow().cameras.finished.is_empty()), skipped: None };
+        engine.state.borrow_mut().sched.add_idle_hook(crate::scheduler::Phase::PreRender, Rc::new(move |_, engine, _| {
             let mut state = engine.state.borrow_mut();
             for camera in std::mem::take(&mut state.cameras.finished) {
                 core::fire_event(&mut state, camera, finished, Vec::new());
             }
             Ok(())
-        }));
+        }), idle);
     }
 }
