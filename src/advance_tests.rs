@@ -86,6 +86,131 @@ return function(Context)
 end
 "#;
 
+// The scenes below keep a step busy for part of the wait, then let it go idle: where a step's idle check answered too early, the
+// values they print at fixed times would differ from task.wait's. Without physics, a part falls by itself (world/gravity.rs), a
+// legacy Motor turns to its DesiredAngle (world/joints.rs step_motors), and a Humanoid walks for MoveTo (world/humanoid.rs).
+
+const GRAVITY: &str = r#"
+return function(Context)
+	local Part = Instance.new("Part")
+	Part.CanCollide = false
+	Part.Position = Vector3.new(0, 100, 0)
+	Part.Parent = workspace
+	task.delay(0.25, function() Clocks("falling " .. tostring(Part.Position)) end)
+	task.delay(0.5, function()
+		Part.Anchored = true
+		Clocks("anchored " .. tostring(Part.Position))
+	end)
+	task.delay(300, function() Clocks("held " .. tostring(Part.Position)) end)
+	Clocks(string.format("advanced %.17g %s", Advance(600), tostring(Part.Position)))
+end
+"#;
+
+const MOTOR: &str = r#"
+return function(Context)
+	local Base = Instance.new("Part")
+	Base.Anchored = true
+	Base.Parent = workspace
+	local Arm = Instance.new("Part")
+	Arm.Anchored = true
+	Arm.Position = Vector3.new(0, 5, 0)
+	Arm.Parent = workspace
+	local Motor = Instance.new("Motor")
+	Motor.Part0, Motor.Part1 = Base, Arm
+	Motor.C1 = CFrame.new(0, -5, 0)
+	Motor.MaxVelocity = 0.01
+	Motor.Parent = Base
+	task.delay(100, function() Motor.DesiredAngle = 1 end)
+	for _, At in { 100.5, 101, 102, 300 } do
+		task.delay(At, function() Clocks(string.format("angle %.9g", Motor.CurrentAngle)) end)
+	end
+	Clocks(string.format("advanced %.17g %.9g", Advance(600), Motor.CurrentAngle))
+end
+"#;
+
+const HUMANOID: &str = r#"
+return function(Context)
+	local Model = Instance.new("Model")
+	local Root = Instance.new("Part")
+	Root.Name = "HumanoidRootPart"
+	Root.Anchored = true
+	Root.Parent = Model
+	local Humanoid = Instance.new("Humanoid")
+	Humanoid.Parent = Model
+	Humanoid.StateChanged:Connect(function(_, New) Clocks("state " .. tostring(New)) end)
+	Humanoid.MoveToFinished:Connect(function(Reached) Clocks("finished " .. tostring(Reached)) end)
+	Model.Parent = workspace
+	Humanoid:MoveTo(Vector3.new(1000, 0, 0))
+	task.delay(50, function()
+		Model.Parent = nil
+		Clocks("removed " .. Humanoid:GetState().Name)
+	end)
+	Clocks(string.format("advanced %.17g %s", Advance(600), Humanoid:GetState().Name))
+end
+"#;
+
+const STYLES: &str = r#"
+return function(Context)
+	local Gui = Instance.new("ScreenGui")
+	local Frame = Instance.new("Frame")
+	Frame.Parent = Gui
+	local Sheet = Instance.new("StyleSheet")
+	local Rule = Instance.new("StyleRule")
+	Rule.Selector = "Frame"
+	Rule:SetProperty("BackgroundTransparency", 0.5)
+	Rule:SetPropertyTransition("BackgroundTransparency", TweenInfo.new(2, Enum.EasingStyle.Linear))
+	Rule.Parent = Sheet
+	Sheet.Parent = game:GetService("StarterGui")
+	local Link = Instance.new("StyleLink")
+	Link.StyleSheet = Sheet
+	Link.Parent = Gui
+	Gui.Parent = game:GetService("StarterGui")
+	task.delay(100, function() Rule:SetProperty("BackgroundTransparency", 1) end)
+	for _, At in { 100.5, 101, 101.5, 103, 300 } do
+		task.delay(At, function() Clocks(string.format("styled %.9g", Frame:GetStyled("BackgroundTransparency"))) end)
+	end
+	Clocks(string.format("advanced %.17g %.9g", Advance(600), Frame:GetStyled("BackgroundTransparency")))
+end
+"#;
+
+const PLAYERS: &str = r#"
+return function(Context)
+	local Players = game:GetService("Players")
+	Players.CharacterAutoLoads = false
+	Players.PlayerAdded:Connect(function(Player) Clocks("added " .. Player.Name) end)
+	Players.PlayerRemoving:Connect(function(Player) Clocks("removing " .. Player.Name) end)
+	task.delay(100, function()
+		local Guest = Context.Join({ identity = { name = "Guest" } })
+		Guest.Destroying:Connect(function() Clocks("destroying " .. tostring(Guest.Parent)) end)
+		task.delay(10, function() Context.Leave(Guest) end)
+	end)
+	Clocks(string.format("advanced %.17g %d", Advance(600), #Players:GetPlayers()))
+end
+"#;
+
+const CHARACTER: &str = r#"
+return function(Context)
+	local Players = game:GetService("Players")
+	Players.PlayerAdded:Connect(function(Player)
+		Clocks("added " .. Player.Name)
+		Player.CharacterAdded:Connect(function(Character)
+			local Humanoid, Root = Character:WaitForChild("Humanoid"), Character:WaitForChild("HumanoidRootPart")
+			Clocks("character " .. tostring(Root.Position))
+			task.delay(0.5, function() Clocks("falling " .. tostring(Root.Position)) end)
+			Humanoid.StateChanged:Connect(function(_, New) Clocks("state " .. tostring(New)) end)
+			Character.Destroying:Connect(function() Clocks("character gone") end)
+		end)
+	end)
+	Players.PlayerRemoving:Connect(function(Player) Clocks("removing " .. Player.Name) end)
+	task.delay(100, function()
+		local Guest = Context.Join({ identity = { name = "Guest" } })
+		Guest.Destroying:Connect(function() Clocks("destroying") end)
+		task.delay(10, function() Context.Leave(Guest) end)
+	end)
+	Clocks(string.format("advanced %.17g %d", Advance(600), #Players:GetPlayers()))
+end
+"#;
+
 /// `ree run --run-context server --studio false --seconds 700` of `harness`, with REE_FROZEN_CLOCK as given: its output lines
 /// (`time kind message`), its frame count, and how many frames it skipped
 fn run_server(name: &str, harness: &str, frozen: bool) -> (Vec<String>, u64, u64) {
@@ -128,6 +253,13 @@ fn assert_advance_matches_wait(name: &str, harness: &str) {
 #[test]
 fn advance_prints_what_stepping_every_frame_prints() {
     for (name, harness) in [("timers", TIMERS), ("heartbeat", HEARTBEAT), ("deferred", DEFERRED), ("tweens", TWEENS), ("debris", DEBRIS)] {
+        assert_advance_matches_wait(name, harness);
+    }
+}
+
+#[test]
+fn advance_prints_what_stepping_every_frame_prints_after_busy_steps() {
+    for (name, harness) in [("gravity", GRAVITY), ("motor", MOTOR), ("humanoid", HUMANOID), ("styles", STYLES), ("players", PLAYERS), ("character", CHARACTER)] {
         assert_advance_matches_wait(name, harness);
     }
 }
