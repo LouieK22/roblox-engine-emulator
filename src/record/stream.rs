@@ -27,7 +27,7 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 use super::{
-    ClearAction, EmitAction, EnabledAction, Engine, Inner, LIGHTING_FOLDER, MotionKey, PLAYER_GUI, PLAYER_REFS, PLAYERS, ParentAction, Playback, Record,
+    ClearAction, EmitAction, EnabledAction, Engine, FrameTimes, Inner, LIGHTING_FOLDER, MotionKey, PLAYER_GUI, PLAYER_REFS, PLAYERS, ParentAction, Playback, Record,
     Recorder, STARTER_GUI, SetAction, SingleField, StageAction, TEAMS, TimeScaleAction, Track, cframe_json, encode, finite_affine, round,
     serialize_element, time_of,
 };
@@ -375,7 +375,7 @@ impl Recorder {
         let fast = inner.fast_paths;
         inner.skip_screen_gui = fast && options.skip_screen_gui;
         inner.stream.get_or_insert_with(|| Box::new(Stream::new(fast)));
-        inner.times.get_or_insert_with(Vec::new);
+        inner.times.get_or_insert_with(|| FrameTimes::Clock(Vec::new()));
     }
 
     /// What the samples since the last take added, serialized as `.rbxm` + JSON (None when not streaming or nothing sampled).
@@ -513,9 +513,18 @@ pub(super) fn clock_frame(inner: &mut Inner, engine: &Rc<Engine>, frame: u32) {
     if frame == 0 {
         return;
     }
-    let times = inner.times.get_or_insert_with(Vec::new);
-    let at = (now - origin).max(times.last().copied().unwrap_or(0.0));
     let index = frame as usize - 1;
+    // (moments set by --frame-times before the stream began: the ones before this frame stay, and no moment is earlier
+    // than their last)
+    let (mut times, latest) = match inner.times.take() {
+        Some(FrameTimes::Listed(schedule)) => (schedule.moments_from(0).take(index).collect(), schedule.len().checked_sub(1).map(|last| schedule.at(last))),
+        Some(FrameTimes::Clock(times)) => {
+            let latest = times.last().copied();
+            (times, latest)
+        }
+        None => (Vec::new(), None),
+    };
+    let at = (now - origin).max(latest.unwrap_or(0.0));
     if times.len() > index {
         times.truncate(index);
     }
@@ -524,6 +533,7 @@ pub(super) fn clock_frame(inner: &mut Inner, engine: &Rc<Engine>, frame: u32) {
         times.push(times.last().copied().unwrap_or(0.0));
     }
     times.push(at);
+    inner.times = Some(FrameTimes::Clock(times));
 }
 
 /// No record (in [`Stream::first_child`] and [`Stream::next_sibling`]).

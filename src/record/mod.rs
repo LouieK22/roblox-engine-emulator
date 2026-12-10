@@ -868,8 +868,8 @@ struct Inner {
     pseudo_dirty: FxHashSet<InstanceId>,
     frame: u32,
     fps: f64,
-    /// The moments of frames 1.. when they are not every 1 / fps (`--frame-times`)
-    times: Option<Vec<f64>>,
+    /// The moments of frames 1.. when they are not every 1 / fps
+    times: Option<FrameTimes>,
     records: Vec<Record>,
     by_id: FxHashMap<InstanceId, usize>,
     /// Per record: in the world at the last walk (what was drawn then)
@@ -1283,7 +1283,7 @@ impl Recorder {
     /// The moments of the frames after frame 0 when the run steps `--frame-times` (else one every
     /// 1 / fps), before its first frame is sampled.
     pub fn set_frame_times(&self, args: &run::RecordArgs) {
-        self.inner.borrow_mut().times = args.frame_times.is_some().then(|| args.frame_schedule());
+        self.inner.borrow_mut().times = args.frame_times.is_some().then(|| FrameTimes::Listed(args.frame_schedule()));
     }
 
     /// Walks the world every frame, as the recorder did before it skipped frames where nothing was
@@ -2681,11 +2681,22 @@ fn listen(inner: &mut Inner, state: &State, engine: &Engine, camera: Affine3A) {
     }
 }
 
+/// Where the moments of a recording's frames 1.. come from when they are not every 1 / fps
+enum FrameTimes {
+    /// The run's schedule (`--frame-times`)
+    Listed(run::FrameSchedule),
+    /// The engine clock's, frame by frame (a streaming recorder's: stream.rs)
+    Clock(Vec<f64>),
+}
+
 fn time_of(inner: &Inner, frame: u32) -> f64 {
-    if let Some(&at) = inner.times.as_ref().and_then(|times| times.get((frame as usize).wrapping_sub(1))) {
-        return round(at);
-    }
-    round(frame as f64 / inner.fps.max(1.0))
+    let index = (frame as usize).wrapping_sub(1);
+    let at = match &inner.times {
+        Some(FrameTimes::Listed(schedule)) => (index < schedule.len()).then(|| schedule.at(index)),
+        Some(FrameTimes::Clock(times)) => times.get(index).copied(),
+        None => None,
+    };
+    round(at.unwrap_or(frame as f64 / inner.fps.max(1.0)))
 }
 
 fn class_name(engine: &Engine, class: ClassId) -> &str {
