@@ -3234,6 +3234,34 @@ return {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Context.Replace of a placeholder is the bundle's instance first, so it replaces a method of the bundle's own class (a Model's)
+#[cfg(feature = "bundles")]
+#[test]
+fn a_placeholder_replaced_by_the_harness_is_its_bundle_first() {
+    let (done, emulator, fetched, dir) = run_bundles(
+        "bundles-replace",
+        r##"
+local Storage = game:GetService("ReplicatedStorage")
+return {
+	Client = function(Context)
+		local Placeholder = Storage.Library.Models.Machines:GetChildren()[3]
+		local Spy = Context.Replace(Placeholder, "GetExtentsSize", function() return "handled" end)
+		print("client", Placeholder.ClassName, Placeholder:GetExtentsSize(), #Spy.Calls)
+		print("@done")
+	end,
+}
+"##,
+        "ReplicatedStorage.Library",
+        &[],
+    );
+    let lines = lines(&done.summary);
+    assert_eq!(done.summary["status"], "ok", "{lines:?}");
+    assert!(has(&lines, "client print: client Model handled 1"), "{lines:?}");
+    assert_eq!(fetched, ["Models/Machines/Touched"]);
+    drop(emulator);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A client script asking for a manifest alias's path gets the alias as the game's installer makes it on a client: a copy of the
 /// model of its own (its bundle imported on the server first), in the key's folders, which the server does not have; a server
 /// script's request makes the server's, which reaches the client as the server's new instances do

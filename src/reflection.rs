@@ -1534,15 +1534,15 @@ impl Reflection {
 
     /// Links the dump's own deprecated lower-case members to the members they stand for: a lower-case-first property a
     /// script can read whose name with the first letter upper-cased is a property of the class too (brickColor, maxHealth,
-    /// archivable, workspace), and such a method (getService, getChildren, takeDamage), plus the two Players methods
-    /// named otherwise. A client treats each as the member itself: an alias property reads and writes the other's value
-    /// and its Changed names the other; an alias method does the other's work through a function of its own (measured in
-    /// a playing client, tools/parity/probes/aliases.luau), the work of the member its own class declares
-    /// ([`Self::alias_lookup_class`]). Events keep signals of their own (lua/instance.rs fires them).
+    /// archivable, workspace), and such a method (getService, getChildren, takeDamage), plus the methods named otherwise:
+    /// Instance's `children` and two of Players' (the dump's DeprecationMessage names each one's twin). A client treats
+    /// each as the member itself: an alias property reads and writes the other's value and its Changed names the other; an
+    /// alias method does the other's work through a function of its own (measured in a playing client,
+    /// tools/parity/probes/aliases.luau), the work of the member its own class declares ([`Self::alias_lookup_class`]). Events keep signals of their own (lua/instance.rs fires them).
     #[inline(never)]
     fn link_aliases(&mut self) {
         const NAMED_OTHERWISE: &[(&str, &str, &str)] =
-            &[("Players", "players", "GetPlayers"), ("Players", "playerFromCharacter", "GetPlayerFromCharacter")];
+            &[("Instance", "children", "GetChildren"), ("Players", "players", "GetPlayers"), ("Players", "playerFromCharacter", "GetPlayerFromCharacter")];
         // Precompute the upper-first twin of every interned member name once (avoids per-class format! allocations).
         let upper_twin: Vec<Option<NameId>> = self
             .names

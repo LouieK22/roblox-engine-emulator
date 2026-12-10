@@ -2514,7 +2514,11 @@ fn context_table(lua: &Lua, engine: &Rc<Engine>, checkpoint: &Rc<Checkpoint>, sp
 }
 
 /// Context.Replace's work: replaces `target`'s method and answers the spy (`Calls`, `Restore`), or what is wrong with the arguments.
+/// Refused while the harness runs in the Studio VM: the handler runs on the calling game thread, where game code could reach it.
 fn replace_method(lua: &Lua, engine: &Rc<Engine>, target: &LuaValue, method: &LuaValue, handler: LuaValue) -> LuaResult<Result<LuaTable, String>> {
+    if crate::lua::vms::harness_vm(engine) == crate::lua::vms::Vm::Studio {
+        return Ok(Err("refused while the harness runs in the Studio VM (a play run at --identity 4 or 5)".into()));
+    }
     let Some(id) = engine_lua::instance_id(target) else { return Ok(Err(format!("an Instance expected, got {}", engine_lua::typeof_value(engine, target)))) };
     let handler = match handler {
         LuaValue::Nil => None,
@@ -2522,15 +2526,20 @@ fn replace_method(lua: &Lua, engine: &Rc<Engine>, target: &LuaValue, method: &Lu
         other => return Ok(Err(format!("a function or nil expected for the handler, got {}", engine_lua::typeof_value(engine, &other)))),
     };
     let LuaValue::String(method) = method else { return Ok(Err(format!("a method name expected, got {}", engine_lua::typeof_value(engine, method)))) };
+    // (a bundle's placeholder becomes the bundle's instance first, as a script's call of the method makes it: raw.rs namecall_fast)
+    if engine.state.borrow().dom.at(id).has(crate::dom::flags::BUNDLE_ROOT) {
+        engine_lua::instance::reveal_bundle(engine, id);
+    }
     let class = engine.state.borrow().dom.at(id).class;
     let name = engine.reflection.name_id_bytes(&method.as_bytes()).filter(|&name| matches!(engine.resolve_member(class, name), core::Member::Method { .. }));
     let Some(name) = name else { return Ok(Err(format!("{} has no method {}", engine.reflection.class(class).name, method.to_string_lossy()))) };
+    let name = engine_lua::raw::replaced_name(&engine.reflection, class, name);
     let original: LuaFunction = lua.unpack(engine_lua::instance::method_function(lua, engine, class, name)?)?;
     let calls = engine_lua::raw::replace(lua, engine, target, id, name, original, handler)?;
     let spy = lua.create_table()?;
-    spy.raw_set("Calls", calls)?;
+    spy.raw_set("Calls", calls.clone())?;
     let e = engine.clone();
-    spy.raw_set("Restore", crate::lua::lua_fn(lua, move |_, _: LuaMultiValue| engine_lua::raw::restore(&e, id, name))?)?;
+    spy.raw_set("Restore", crate::lua::lua_fn(lua, move |_, _: LuaMultiValue| engine_lua::raw::restore(&e, id, name, &calls))?)?;
     Ok(Ok(spy))
 }
 

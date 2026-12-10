@@ -4714,6 +4714,47 @@ end
     assert_eq!(lines, ["calls 2 refreshed {name} true read {name} true true", "warned refreshed probe, read probe, restored probe"], "{lines:?}");
 }
 
+/// A replacement covers the method's deprecated lower-case names (`findFirstChild`, `getChildren`, `children`), called or read,
+/// whichever name Replace was given. An earlier spy's Restore leaves a later replacement of the method in place.
+#[test]
+fn a_replacement_covers_deprecated_names_and_an_earlier_spys_restore_keeps_a_later_one() {
+    let harness = r##"return function(Context)
+	local A = Instance.new("Folder")
+	Instance.new("Folder", A).Name = "Kid"
+	local Find = Context.Replace(A, "FindFirstChild", function(_, Name) return "handled " .. Name end)
+	print("alias", A:findFirstChild("Kid"), A.findFirstChild(A, "Kid"), #Find.Calls)
+	local Children = Context.Replace(A, "children", function() return "handled" end)
+	print("children", A:GetChildren(), A:getChildren(), A:children(), A.GetChildren(A), #Children.Calls)
+	Find:Restore()
+	Children:Restore()
+	print("restored", A:findFirstChild("Kid").Name, #A:children())
+	local First = Context.Replace(A, "FindFirstChild", function() return "first" end)
+	local Second = Context.Replace(A, "FindFirstChild", function() return "second" end)
+	First:Restore()
+	print("after first", A:FindFirstChild("Kid"), #Second.Calls)
+	Second:Restore()
+	local Third = Context.Replace(A, "FindFirstChild", function() return "third" end)
+	Second:Restore()
+	print("after second", A:FindFirstChild("Kid"))
+	Third:Restore()
+end
+"##;
+    let lines = harness_lines("replace-names", harness, true, &[]);
+    assert_eq!(lines, ["alias handled Kid handled Kid 2", "children handled handled handled handled 4", "restored Kid 1", "after first second 1", "after second third"], "{lines:?}");
+}
+
+/// At `--identity 4` a play run's harness runs in the Studio VM, and Context.Replace raises there: its handler would run on the
+/// calling game thread, where game code could reach it.
+#[test]
+fn a_studio_harness_cannot_replace_a_method() {
+    let harness = r##"return function(Context)
+	print("replace", pcall(Context.Replace, game:GetService("HttpService"), "GetSecret", function() end))
+end
+"##;
+    let lines = harness_lines("vm-replace", harness, true, &["--identity", "4"]);
+    assert_eq!(lines, ["replace false Context.Replace: refused while the harness runs in the Studio VM (a play run at --identity 4 or 5)"], "{lines:?}");
+}
+
 /// Context.OnRequest's handler set by a harness in the Studio VM runs in its own VM at identity 4 when a game script's request asks
 /// it, the request waiting for it (a yield) and failing with the string it returns; the game's code keeps its own `_G`
 #[test]

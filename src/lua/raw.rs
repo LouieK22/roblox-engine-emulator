@@ -653,11 +653,11 @@ impl Api {
     }
 
     #[inline]
-    fn replacement(&self, id: InstanceId, name: NameId) -> Option<c_int> {
+    fn replacement(&self, id: InstanceId, class: ClassId, name: NameId) -> Option<c_int> {
         if !self.replacing.get() {
             return None;
         }
-        self.replaced.borrow().get(&(id, name)).copied()
+        self.replaced.borrow().get(&(id, replaced_name(&self.engine().reflection, class, name))).copied()
     }
 
     fn next_function_slot(&self) -> c_int {
@@ -1137,18 +1137,27 @@ pub fn replace(lua: &Lua, engine: &Engine, target: &LuaValue, id: InstanceId, na
     Ok(calls)
 }
 
-/// Puts back the engine's own method `name` of the instance `id` (nothing when it is not replaced).
-pub fn restore(engine: &Engine, id: InstanceId, name: NameId) -> LuaResult<()> {
+/// Puts back the engine's own method `name` of the instance `id` when `calls` (a spy's) are still its replacement's: nothing once a
+/// later replacement took the method over, or when it is not replaced.
+pub fn restore(engine: &Engine, id: InstanceId, name: NameId, calls: &LuaTable) -> LuaResult<()> {
     let Some(api) = api(engine) else { return Ok(()) };
-    let slot = api.replaced.borrow_mut().remove(&(id, name));
-    if let Some(slot) = slot {
-        let entry: LuaTable = api.replacements.raw_get(slot)?;
-        entry.raw_set(ENTRY_HANDLER, LuaValue::Nil)?;
-        entry.raw_set(ENTRY_CALLS, LuaValue::Nil)?;
-        api.replacements.raw_set(slot, LuaValue::Nil)?;
+    let Some(slot) = api.replaced.borrow().get(&(id, name)).copied() else { return Ok(()) };
+    let entry: LuaTable = api.replacements.raw_get(slot)?;
+    if entry.raw_get::<Option<LuaTable>>(ENTRY_CALLS)?.as_ref() != Some(calls) {
+        return Ok(());
     }
+    entry.raw_set(ENTRY_HANDLER, LuaValue::Nil)?;
+    entry.raw_set(ENTRY_CALLS, LuaValue::Nil)?;
+    api.replacements.raw_set(slot, LuaValue::Nil)?;
+    api.replaced.borrow_mut().remove(&(id, name));
     api.replacing.set(!api.replaced.borrow().is_empty());
     Ok(())
+}
+
+/// The name a replacement of the method `name` on an instance of `class` is kept under: for a deprecated lower-case method that
+/// stands for the class's own (Reflection::method_alias: `findFirstChild`, `children`), that method's, so both names reach it.
+pub fn replaced_name(reflection: &Reflection, class: ClassId, name: NameId) -> NameId {
+    reflection.method_alias(class, name).filter(|&(_, from)| from == class).map_or(name, |(twin, _)| twin)
 }
 
 /// Appends the arguments after self (stack 2..=`last`) as a new list to the calls of the replacement entry at stack index `entry`.
@@ -1807,7 +1816,7 @@ unsafe fn index_fast(state: *mut ffi::lua_State) -> Out {
                 }
             }
             Read::Method => {
-                if let Some(slot) = api.replacement(id, read.name) {
+                if let Some(slot) = api.replacement(id, class, read.name) {
                     ffi::lua_rawgeti_(state, REGISTRY, api.refs.replacements);
                     ffi::lua_rawgeti_(state, -1, slot);
                     ffi::lua_rawgeti_(state, -1, ENTRY_VALUE);
@@ -2261,7 +2270,7 @@ unsafe fn namecall_fast(state: *mut ffi::lua_State, replaced: bool) -> Out {
             class = engine.state.borrow().dom.at(id).class;
         }
         let Some((name, member, lower_first)) = method_member(api, class, key, exact) else { return Out::NotMethod };
-        if replaced && let Some(slot) = api.replacement(id, name) {
+        if replaced && let Some(slot) = api.replacement(id, class, name) {
             return Out::Replaced(slot);
         }
         charge_method(api, engine, id, class, name, &member, lower_first, true);
