@@ -4186,6 +4186,12 @@ fn harness_lines(name: &str, harness: &str, server: bool, extra: &[&str]) -> Vec
 /// [`harness_lines`] with files mounted under the harness as its children (`Harness/<file>`: a module, a `.server.luau` Script, a
 /// `.client.luau` LocalScript), the scripts a harness at identity 2 cannot make by writing their Source
 fn harness_lines_with(name: &str, harness: &str, children: &[(&str, &str)], server: bool, extra: &[&str]) -> Vec<String> {
+    let summary: Json = serde_json::from_str(&harness_summary(name, harness, children, server, extra)).expect("one line of JSON");
+    summary["output"].as_array().expect("output").iter().filter(|line| line["kind"] == "print").map(|line| line["message"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+/// The run summary [`harness_lines_with`] reads, as the run printed it
+fn harness_summary(name: &str, harness: &str, children: &[(&str, &str)], server: bool, extra: &[&str]) -> String {
     let root = std::env::temp_dir().join(format!("ree-{name}-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(root.join("place")).unwrap();
     std::fs::write(root.join("Harness.luau"), harness).unwrap();
@@ -4208,8 +4214,7 @@ fn harness_lines_with(name: &str, harness: &str, children: &[(&str, &str)], serv
     done.print(&mut bytes).expect("printed");
     drop(emulator);
     let _ = std::fs::remove_dir_all(&root);
-    let summary: Json = serde_json::from_str(&String::from_utf8(bytes).expect("UTF-8")).expect("one line of JSON");
-    summary["output"].as_array().expect("output").iter().filter(|line| line["kind"] == "print").map(|line| line["message"].as_str().unwrap_or_default().to_string()).collect()
+    String::from_utf8(bytes).expect("UTF-8")
 }
 
 /// `--identity 4` runs the harness's own code at the command bar's identity (scripts.rs HARNESS; measured, roblox-sim 0.747, a client
@@ -4599,6 +4604,32 @@ end
         // (one VM: the harness's draws are the game's stream's)
         let lines = vm_log("vm-random-game", &harness, game_script, server, &[]);
         assert!(lines.contains(&"Rng=true false true".to_string()) && lines.contains(&"SameFirst=false".to_string()) && lines.contains(&format!("HereFrozen={frozen}")), "server {server}: {lines:?}");
+    }
+}
+
+/// A Context.Secret's value reaches the run summary by no route a script has: print, warn, an uncaught error, JSONEncode, or a
+/// census. Context.RevealSecret alone reads it.
+#[test]
+fn a_secrets_value_stays_out_of_the_run_summary() {
+    let harness = r##"return function(Context)
+	local S = Context.Secret("probe", "fake-root-value", "example.test"):AddPrefix("Bearer ")
+	print(S)
+	print({ S })
+	warn(S)
+	task.spawn(error, S)
+	print(game:GetService("HttpService"):JSONEncode({ Token = S }))
+	local Take = Context.Census()
+	print(string.find(Take(), "fake-root-value", 1, true) == nil)
+	print(Context.RevealSecret(S) == "Bearer fake-root-value")
+	print("@done")
+end
+"##;
+    let summary = harness_summary("secret-summary", harness, &[], true, &[]);
+    assert!(!summary.contains("fake-root-value"), "{summary}");
+    let summary: Json = serde_json::from_str(&summary).expect("one line of JSON");
+    let lines: Vec<String> = summary["output"].as_array().expect("output").iter().map(|line| format!("{} {}", line["kind"].as_str().unwrap_or_default(), line["message"].as_str().unwrap_or_default())).collect();
+    for wanted in ["print Bearer Secret(probe)", "warn Bearer Secret(probe)", "error Error occurred, no output from Luau.", "print {\"Token\":null}", "print true", "print @done"] {
+        assert!(lines.iter().any(|line| line == wanted), "{wanted}: {lines:?}");
     }
 }
 

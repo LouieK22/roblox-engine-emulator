@@ -110,6 +110,8 @@ pub(crate) const CHECKED_EMULATED: &[(&str, &str)] = &[
     ("EncodingService", "CompressBuffer"), ("EncodingService", "DecompressBuffer"), ("EncodingService", "GetDecompressedBufferSize"),
     ("GeneratedFolder", "SetPrimaryPart"),
     ("HttpService", "GenerateGUID"),
+    // (GetSecret's checks measured on a live server, 0.750.0.7502040: nil, and a table cast after its warning)
+    ("HttpService", "GetSecret"),
     ("Humanoid", "LoadAnimation"), ("Humanoid", "Move"),
     ("InsertService", "CreateMeshPartAsync"),
     ("Lighting", "SetMinutesAfterMidnight"),

@@ -1982,6 +1982,276 @@ fn a_harness_answers_http_requests() {
     assert!(has(&lines, "print: off false Http requests are not enabled. Enable via game settings 0"), "{lines:?}");
 }
 
+/// A server run with HttpEnabled on and a harness's Context.Secret and Context.RevealSecret as the globals Secret and RevealSecret
+fn secret_server(handler: bool) -> (Lua, Rc<Engine>, Vec<(&'static str, LuaValue)>) {
+    let (lua, engine) = start(RunContext::Server);
+    let http = super::services::get_service(&engine, engine.world().game, "HttpService").expect("HttpService");
+    let name = engine.reflection.name_id("HttpEnabled").unwrap();
+    super::instance::raw_set_silent(&mut engine.state.borrow_mut(), &engine.reflection, http, name, super::value::Value::Bool(true));
+    let mut globals = vec![
+        ("Secret", LuaValue::Function(crate::lua::secret::make_function(&lua).unwrap())),
+        ("RevealSecret", LuaValue::Function(crate::lua::secret::reveal_function(&lua, &engine).unwrap())),
+    ];
+    if handler {
+        globals.push(("OnRequest", LuaValue::Function(crate::lua::stubs::on_request(&lua).expect("OnRequest"))));
+    }
+    (lua, engine, globals)
+}
+
+/// A Secret's members, text, errors, and copies, as a live server has them (0.750.0.7502040, lua/secret.rs), and the harness's
+/// Context.Secret and Context.RevealSecret. The value shows in no Output line.
+#[test]
+fn secrets_follow_a_live_server() {
+    let (lua, engine, globals) = secret_server(false);
+    let lines = run_with(
+        &lua,
+        &engine,
+        r#"
+        local Http = game:GetService("HttpService")
+        local function Fails(Text, Function, ...)
+            local Ok, Message = pcall(Function, ...)
+            assert(not Ok and Message == Text, tostring(Message))
+        end
+        local function FailsAt(Pattern, Function)
+            local Ok, Message = pcall(Function)
+            assert(not Ok and string.find(tostring(Message), "^Test:%d+: " .. Pattern .. "$"), tostring(Message))
+        end
+        local S = Secret("ree_exact", "fake-root-value", "example.com")
+        assert(typeof(S) == "Secret" and type(S) == "userdata" and tostring(S) == "Secret(ree_exact)" and getmetatable(S) == "The metatable is locked")
+        local P = S:AddPrefix("Bearer ")
+        assert(tostring(P) == "Bearer Secret(ree_exact)" and tostring(S) == "Secret(ree_exact)" and typeof(P) == "Secret" and not rawequal(P, S))
+        local Both = S:AddPrefix("p1"):AddPrefix("p2"):AddSuffix("s1"):AddSuffix("s2")
+        assert(tostring(Both) == "p2p1Secret(ree_exact)s1s2" and tostring(S:AddSuffix("s1"):AddPrefix("p1"):AddSuffix("s2"):AddPrefix("p2")) == "p2p1Secret(ree_exact)s1s2")
+        assert(RevealSecret(Both) == "p2p1fake-root-values1s2" and RevealSecret(S) == "fake-root-value" and tostring(S:AddPrefix("")) == "Secret(ree_exact)")
+        for _, Case in { { 1, "1" }, { 1.5, "1.5" }, { -0, "-0" }, { 1e20, "100000000000000000000" }, { 0.1, "0.1" }, { 1 / 0, "inf" }, { -1 / 0, "-inf" }, { 0 / 0, "nan" }, { 2 ^ 53, "9007199254740992" }, { 1e-7, "1e-07" } } do
+            assert(tostring(S:AddPrefix(Case[1])) == Case[2] .. "Secret(ree_exact)", tostring(S:AddPrefix(Case[1])))
+        end
+        assert(tostring(S:AddSuffix(42)) == "Secret(ree_exact)42" and tostring(S:addPrefix("x"):addSuffix("y")) == "xSecret(ree_exact)y" and tostring(S:AddPrefix("a", "b")) == "aSecret(ree_exact)")
+        for Name, Value in { table = {}, boolean = true, Secret = S } do
+            FailsAt(`invalid argument #2 %(string expected, got {Name}%)`, function() S:AddPrefix(Value) end)
+            FailsAt(`invalid argument #2 %(string expected, got {Name}%)`, function() S:AddSuffix(Value) end)
+        end
+        FailsAt("invalid argument #2 %(string expected, got nil%)", function() S:AddPrefix(nil) end)
+        FailsAt("missing argument #2 %(string expected%)", function() S:AddPrefix() end)
+        FailsAt("missing argument #2 %(string expected%)", function() S:AddSuffix() end)
+        FailsAt("invalid argument #1 to 'AddPrefix' %(Secret expected, got string%)", function() S.AddPrefix("x") end)
+        FailsAt("invalid argument #1 to 'AddPrefix' %(Secret expected, got nil%)", function() S.AddPrefix(nil, "x") end)
+        FailsAt("invalid argument #1 to 'AddSuffix' %(Secret expected, got Instance%)", function() S.AddSuffix(workspace, "x") end)
+        FailsAt("missing argument #1 to 'AddPrefix' %(Secret expected%)", function() S.AddPrefix() end)
+        local Dotted = S.AddPrefix
+        assert(tostring(Dotted(Secret("other", "v", "*"), "x")) == "xSecret(other)" and S.AddPrefix ~= S.AddPrefix and typeof(S.addSuffix) == "function")
+        Fails("Name is not a valid member of Secret", function() return S.Name end)
+        Fails("Value is not a valid member of Secret", function() return S.Value end)
+        Fails("Foo is not a valid member of Secret", function() S.Foo = 1 end)
+        Fails("AddPrefix is not a valid member of Secret", function() S.AddPrefix = 1 end)
+        Fails("1 is not a valid member of Secret", function() S[1] = 1 end)
+        Fails("Foo is not a valid member of Secret", function() return S:Foo() end)
+        FailsAt("invalid argument #2 %(string expected, got number%)", function() return S[1] end)
+        FailsAt("attempt to concatenate string with Secret", function() return "a" .. S end)
+        FailsAt("attempt to concatenate Secret with string", function() return S .. "a" end)
+        FailsAt("attempt to perform arithmetic %(add%) on Secret and number", function() return S + 1 end)
+        FailsAt("attempt to compare Secret < Secret", function() return S < S end)
+        FailsAt("invalid argument #1 to 'setmetatable' %(table expected, got Secret%)", function() setmetatable(S, {}) end)
+        FailsAt("invalid argument #2 to 'format' %(string expected, got Secret%)", function() return string.format("%s", S) end)
+        FailsAt("invalid value %(Secret%) at index 1 in table for 'concat'", function() return table.concat({ S }) end)
+        assert(string.format("%*", S) == "Secret(ree_exact)" and `{S}` == "Secret(ree_exact)")
+        local Same = Secret("ree_exact", "fake-root-value", "example.com")
+        assert(not (S == S) and rawequal(S, S) and S ~= Same and S ~= S:AddPrefix(""))
+        local Keyed = { [S] = 1 }
+        assert(Keyed[S] == 1 and Keyed[Same] == nil and rawequal(next(Keyed), S))
+        assert(Http:JSONEncode(S) == "null" and Http:JSONEncode({ a = S }) == '{"a":null}' and Http:JSONEncode({ 1, S, 2 }) == "[1,null,2]", Http:JSONEncode({ a = S }))
+        assert(Http:JSONEncode({ [S] = 1 }) == '{"<Secret> (Secret(ree_exact))":1}', Http:JSONEncode({ [S] = 1 }))
+        assert(Http:UrlEncode(S) == "Secret%28ree%5Fexact%29")
+        Fails("Secret is not a supported attribute type", function() workspace:SetAttribute("S", S) end)
+        Fails("Unable to assign property Value. string expected, got Secret", function() Instance.new("StringValue").Value = S end)
+        local Ok, Raised = pcall(error, S)
+        assert(not Ok and rawequal(Raised, S))
+        local Bindable = Instance.new("BindableFunction")
+        Bindable.OnInvoke = function(...)
+            return ...
+        end
+        local Copy, Table = Bindable:Invoke(P), Bindable:Invoke({ S })
+        assert(typeof(Copy) == "Secret" and not rawequal(Copy, P) and tostring(Copy) == "Bearer Secret(ree_exact)" and RevealSecret(Copy) == "Bearer fake-root-value")
+        assert(typeof(Table[1]) == "Secret" and not rawequal(Table[1], S) and RevealSecret(Table[1]) == "fake-root-value")
+        local Event, Fired = Instance.new("BindableEvent"), nil
+        Event.Event:Connect(function(Value) Fired = Value end)
+        Event:Fire(S)
+        task.wait()
+        assert(typeof(Fired) == "Secret" and not rawequal(Fired, S) and tostring(Fired) == "Secret(ree_exact)")
+        print(S)
+        print("pre", S:AddPrefix("Bearer "):AddSuffix("!"), "post")
+        warn(S)
+        local function Refused(...)
+            local Ok, Message = pcall(...)
+            return if Ok then "made" else (string.match(tostring(Message), "Context%.%a+: .*$"))
+        end
+        print(Refused(Secret, "n", "v"))
+        print(Refused(Secret, "n", "v", ""))
+        print(Refused(Secret, 1, "v", "*"))
+        print(Refused(Secret, "n", nil, "*"))
+        print(Refused(RevealSecret, "fake-root-value"))
+        "#,
+        0.1,
+        &globals,
+    );
+    assert!(lines.iter().all(|line| !line.contains("fake-root-value")), "{lines:?}");
+    let shown: Vec<&String> = lines.iter().filter(|line| !line.starts_with("warn: argument #1 expects a string")).collect();
+    assert_eq!(
+        shown,
+        [
+            "print: Secret(ree_exact)",
+            "print: pre Bearer Secret(ree_exact)! post",
+            "warn: Secret(ree_exact)",
+            "print: Context.Secret: a domain (a host, *.host or *) expected",
+            "print: Context.Secret: a domain (a host, *.host or *) expected",
+            "print: Context.Secret: a name (a string) expected",
+            "print: Context.Secret: a value (a string) expected",
+            "print: Context.RevealSecret: a Secret expected, got string",
+        ],
+        "{lines:?}"
+    );
+    // (UrlEncode's string parameter casts a Secret after the warning a live server gave)
+    assert_eq!(lines.iter().filter(|line| line.starts_with("warn: argument #1 expects a string, but Secret was passed")).count(), 1, "{lines:?}");
+}
+
+/// HttpService:GetSecret raises a live server's error for a name it has none of (0.750.0.7502040). The requests take a Secret as a
+/// header's value and as the Url and send it only to a host its domain takes, raising the server's error before the handler is
+/// asked and before they yield, as they do for a missing Url or one that is no string or Secret. The handler gets the Secrets as
+/// they were given. A request that holds no Secret is not checked.
+#[test]
+fn secrets_go_only_to_their_domains() {
+    let (lua, engine, globals) = secret_server(true);
+    let lines = run_with(
+        &lua,
+        &engine,
+        r#"
+        local Http = game:GetService("HttpService")
+        local Seen = {}
+        OnRequest(function(Request)
+            table.insert(Seen, Request)
+            return { Body = "answered" }
+        end)
+        print(pcall(Http.GetSecret, Http, "no_such_secret"))
+        print(pcall(Http.GetSecret, Http, 1))
+        print(pcall(Http.GetSecret, Http))
+        print(pcall(Http.GetSecret, "ree_exact"))
+        local Exact = Secret("exact", "fake-root-value", "example.com")
+        local Wild = Secret("wild", "fake-wild-value", "*.Example.COM")
+        local Any = Secret("any", "fake-any-value", "*")
+        local function Sent(Options)
+            local Done, Ok, Result
+            task.spawn(function()
+                Ok, Result = pcall(Http.RequestAsync, Http, Options)
+                Done = true
+            end)
+            local Raised = Done
+            while not Done do
+                task.wait()
+            end
+            return if Ok then Result.StatusCode else `{Result} {if Raised then "at once" else "later"}`
+        end
+        local function Header(Url, Value)
+            return Sent({ Url = Url, Headers = { Authorization = Value } })
+        end
+        local Bearer = Exact:AddPrefix("Bearer ")
+        print("exact", Header("https://example.com/v1", Bearer), Header("https://WWW.Example.com:443/", Exact), Header("https://a.b.example.com/", Exact), Header("https://example.org/", Exact))
+        print("wild", Header("https://example.com/", Wild), Header("https://a.b.example.com/", Wild), Header("https://example.org/", Wild))
+        print("any", Header("https://example.org/", Any), Header("not a url", Any))
+        print("two", Sent({ Url = "https://www.example.com/", Headers = { A = Wild, B = Exact } }), Sent({ Url = "https://a.example.com/", Headers = { A = Wild, B = Exact } }))
+        print("url", Sent({ Url = Exact:AddPrefix("https://example.com/?k=") }), Sent({ Url = Exact:AddPrefix("https://example.org/?k=") }))
+        print("body", Sent({ Url = "https://example.com/", Method = "POST", Body = Exact }))
+        print("get", pcall(Http.GetAsync, Http, "https://example.com/", false, { Authorization = Exact }))
+        print("get", pcall(Http.GetAsync, Http, "https://example.org/", false, { Authorization = Exact }))
+        print("get url", pcall(Http.GetAsync, Http, Exact:AddPrefix("https://example.org/?k=")))
+        print("post", pcall(Http.PostAsync, Http, "https://example.org/", "x", Enum.HttpContentType.TextPlain, false, { Authorization = Exact }))
+        print("post data", pcall(Http.PostAsync, Http, "https://example.org/", Exact))
+        local First, Url, Get, Post = Seen[1], Seen[8], Seen[9], Seen[10]
+        print("seen", #Seen, rawequal(First.Headers.Authorization, Bearer), RevealSecret(First.Headers.Authorization) == "Bearer fake-root-value", First.Url)
+        print("seen url", typeof(Url.Url), RevealSecret(Url.Url) == "https://example.com/?k=fake-root-value", rawequal(Get.Headers.Authorization, Exact), Post.Body)
+        print("no url", Header(nil, Exact), Header(5, Any), Header({}, Any))
+        print("no url body", Sent({ Method = "POST", Body = Any }), Sent({ Url = 5, Method = "POST", Body = Any }))
+        print("get no url", pcall(Http.GetAsync, Http, nil, false, { Authorization = Any }))
+        print("post url table", pcall(Http.PostAsync, Http, {}, "x", Enum.HttpContentType.TextPlain, false, { Authorization = Any }))
+        print("no secret", #Seen, Sent({}), Sent({ Url = 5 }), #Seen)
+        "#,
+        1.0,
+        &globals,
+    );
+    assert!(lines.iter().all(|line| !line.contains("fake-")), "{lines:?}");
+    let prints: Vec<&str> = lines.iter().filter_map(|line| line.strip_prefix("print: ")).collect();
+    let refused = "This secret cannot be used for a specified domain at once";
+    assert_eq!(
+        prints,
+        [
+            "false Can't find secret with given key",
+            "false Can't find secret with given key",
+            "false Argument 1 missing or nil",
+            "false Expected ':' not '.' calling member function GetSecret",
+            &format!("exact 200 200 {refused} {refused}"),
+            &format!("wild 200 200 {refused}"),
+            "any 200 200",
+            &format!("two 200 {refused}"),
+            &format!("url 200 {refused}"),
+            "body Invalid request options, Body should be a string at once",
+            "get true answered",
+            "get false This secret cannot be used for a specified domain",
+            "get url false This secret cannot be used for a specified domain",
+            "post false This secret cannot be used for a specified domain",
+            "post data true answered",
+            "seen 10 true true https://example.com/v1",
+            "seen url Secret true true Secret(exact)",
+            "no url Invalid request options, Url is empty at once Invalid URL type, URL should be a string or secret. at once Invalid URL type, URL should be a string or secret. at once",
+            "no url body Invalid request options, Url is empty at once Invalid URL type, URL should be a string or secret. at once",
+            "get no url false Argument 1 missing or nil",
+            "post url table false Invalid URL type, URL should be a string or secret.",
+            "no secret 10 200 200 12",
+        ],
+        "{lines:?}"
+    );
+}
+
+/// Context.Secret gives the run that secret: GetSecret(name) returns a new Secret of it on each call (two calls on a live server,
+/// 0.750.0.7502040, were not rawequal), and a second Context.Secret of the name replaces it for later calls, the Secrets already
+/// made keeping theirs. Other names raise, case-sensitively.
+#[test]
+fn a_harness_gives_the_run_its_secrets() {
+    let (lua, engine, globals) = secret_server(true);
+    let lines = run_with(
+        &lua,
+        &engine,
+        r#"
+        local Http = game:GetService("HttpService")
+        OnRequest(function()
+            return { Body = "answered" }
+        end)
+        local Given = Secret("ree_exact", "fake-first-value", "example.com")
+        local A, B = Http:GetSecret("ree_exact"), Http:GetSecret("ree_exact")
+        print(typeof(A), tostring(A), A == B, rawequal(A, B), rawequal(A, Given), RevealSecret(A) == "fake-first-value")
+        print(pcall(Http.GetSecret, Http, "REE_EXACT"))
+        Secret("ree_exact", "fake-second-value", "*")
+        local C = Http:GetSecret("ree_exact")
+        print(RevealSecret(C) == "fake-second-value", RevealSecret(A) == "fake-first-value")
+        print(pcall(Http.GetAsync, Http, "https://example.org/", false, { Authorization = C }))
+        print(pcall(Http.GetAsync, Http, "https://example.org/", false, { Authorization = A }))
+        "#,
+        1.0,
+        &globals,
+    );
+    assert!(lines.iter().all(|line| !line.contains("fake-")), "{lines:?}");
+    let prints: Vec<&str> = lines.iter().filter_map(|line| line.strip_prefix("print: ")).collect();
+    assert_eq!(
+        prints,
+        [
+            "Secret Secret(ree_exact) false false false true",
+            "false Can't find secret with given key",
+            "true true",
+            "true answered",
+            "false This secret cannot be used for a specified domain",
+        ],
+        "{lines:?}"
+    );
+}
+
 /// The client profile's joinData is what its player arrived with: its server's Player:GetJoinData (a copy each call, a harness's
 /// SetJoinData first, a joined player's from its own profile) and its client's GetLocalPlayerTeleportData
 #[test]

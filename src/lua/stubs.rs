@@ -599,6 +599,10 @@ pub fn load(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
             Ok(())
         })?,
     )?;
+    // HttpService's requests: the error a request raises for the Secrets it holds, or nil (secret.rs `request_refusal`)
+    r.set("SecretRefusal", super::lua_fn(lua, |_, (url, headers, body): (LuaValue, LuaValue, LuaValue)| super::secret::request_refusal(&url, &headers, &body))?)?;
+    // HttpService:GetSecret: a new Secret of the secret Context.Secret gave that name, or nil (secret.rs `named`)
+    r.set("NamedSecret", super::lua_fn(lua, |lua, name: LuaValue| super::secret::named(lua, &name))?)?;
     // SharedTableRegistry:GetSharedTable: a new handle of the SharedTable a name holds (shared_table.rs `fresh_handle`)
     r.set("SharedTableHandle", super::lua_fn(lua, |lua, held: LuaAnyUserData| super::shared_table::fresh_handle(lua, &held))?)?;
     // SharedTableRegistry's mark on a table it holds (shared_table.rs `mark_value`; anything else is left alone)
