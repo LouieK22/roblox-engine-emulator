@@ -2634,16 +2634,15 @@ fn skipping_the_walk_in_frames_nothing_was_parented_records_the_same() {
     assert!(skipping.0.to_string().contains("Kept"), "{}", skipping.0);
 }
 
-/// `--frame-times`: the listed moments up to --seconds, then one every 1 / --fps.
-#[test]
-fn frame_times_replay_a_take_then_go_on_at_the_frame_rate() {
-    let args = |frame_times: Option<Vec<f64>>| super::run::RecordArgs {
+/// A run's arguments with only its length, frame rate, and `--frame-times` set
+fn schedule_args(seconds: f64, fps: f64, frame_times: Option<Vec<f64>>) -> super::run::RecordArgs {
+    super::run::RecordArgs {
         engine: crate::launch::Args::default(),
         harness: String::new(),
         harness_text: None,
         out: None,
-        seconds: 0.1,
-        fps: 60.0,
+        seconds,
+        fps,
         context: None,
         model_assets: Default::default(),
         animations: Vec::new(),
@@ -2658,11 +2657,76 @@ fn frame_times_replay_a_take_then_go_on_at_the_frame_rate() {
         record_server: false,
         record_client: None,
         receive_buffer: false,
+    }
+}
+
+/// `--frame-times`: the listed moments up to --seconds, then one every 1 / --fps.
+#[test]
+fn frame_times_replay_a_take_then_go_on_at_the_frame_rate() {
+    let round = |args: super::run::RecordArgs| args.frame_schedule().moments_from(0).map(|t| (t * 1e4).round() / 1e4).collect::<Vec<_>>();
+    assert_eq!(round(schedule_args(0.1, 60.0, Some(vec![0.03, 0.05]))), vec![0.03, 0.05, 0.0667, 0.0833, 0.1]);
+    assert_eq!(round(schedule_args(0.1, 60.0, Some(vec![0.04, 0.2]))), vec![0.04, 0.0567, 0.0733, 0.09]);
+    assert_eq!(schedule_args(0.1, 60.0, None).frame_schedule().len(), 6);
+}
+
+/// The schedule works out the moment of each frame bit for bit as the list of every frame's moment it replaced did,
+/// and has as many frames: at a whole number of frames, on a half one, below one, with moments listed past `--seconds`
+/// or from 0, at frame rates that leave a remainder, and over a day.
+#[test]
+fn a_frame_schedule_has_the_moments_the_list_of_them_had() {
+    let listed = |args: &super::run::RecordArgs| -> Vec<f64> {
+        let given = args.frame_times.as_deref().unwrap_or(&[]);
+        let mut times: Vec<f64> = given.iter().copied().take_while(|&t| t <= args.seconds + 1e-9).collect();
+        if times.is_empty() && given.is_empty() {
+            let frames = (args.seconds * args.fps).round().max(1.0) as u32;
+            return (1..=frames).map(|frame| frame as f64 / args.fps).collect();
+        }
+        let last = times.last().copied().unwrap_or(0.0);
+        let mut step = 1;
+        while last + step as f64 / args.fps <= args.seconds + 1e-9 {
+            times.push(last + step as f64 / args.fps);
+            step += 1;
+        }
+        times
     };
-    let round = |times: Vec<f64>| times.into_iter().map(|t| (t * 1e4).round() / 1e4).collect::<Vec<_>>();
-    assert_eq!(round(args(Some(vec![0.03, 0.05])).frame_schedule()), vec![0.03, 0.05, 0.0667, 0.0833, 0.1]);
-    assert_eq!(round(args(Some(vec![0.04, 0.2])).frame_schedule()), vec![0.04, 0.0567, 0.0733, 0.09]);
-    assert_eq!(args(None).frame_schedule().len(), 6);
+    let same = |args: super::run::RecordArgs| {
+        let (schedule, expected) = (args.frame_schedule(), listed(&args));
+        let case = format!("{} s at {} fps, --frame-times {:?}", args.seconds, args.fps, args.frame_times);
+        assert_eq!(schedule.len(), expected.len(), "{case}");
+        let middle = expected.len() / 2;
+        for from in [0, middle] {
+            assert!(schedule.moments_from(from).map(f64::to_bits).eq(expected[from..].iter().map(|t| t.to_bits())), "{case} from {from}");
+        }
+    };
+    let take = vec![0.017, 0.034, 0.049, 0.067, 0.083];
+    let frame_times = [None, Some(vec![]), Some(vec![0.03, 0.05]), Some(vec![0.04, 0.2]), Some(vec![0.0, 1.0 / 60.0]), Some(vec![5000.0]), Some(take), Some(vec![1.0 / 3.0])];
+    for seconds in [0.001, 0.1, 0.125, 2.5 / 60.0, 1.0 / 3.0, 1.0, 3.0, 7.3, 100.0] {
+        for fps in [60.0, 30.0, 24.0, 7.0, 59.94, 144.0, 1000.0 / 3.0] {
+            for times in &frame_times {
+                same(schedule_args(seconds, fps, times.clone()));
+            }
+        }
+    }
+    same(schedule_args(86400.0, 59.94, None));
+    same(schedule_args(86400.0, 59.94, Some(vec![0.01])));
+}
+
+/// A schedule of 30 days at 60 fps knows its 155,520,000 frames and the moment of any of them without listing them. Past
+/// `--frame-times` its last frame is the last within `--seconds`, also where the moments are too large for the closed
+/// form's count to be exact (about 34 years at 60 fps, a year at 59.94).
+#[test]
+fn a_frame_schedule_of_thirty_days_works_out_its_frames() {
+    let seconds = 30.0 * 86400.0;
+    let schedule = schedule_args(seconds, 60.0, None).frame_schedule();
+    assert_eq!(schedule.len(), 155_520_000);
+    assert_eq!((schedule.at(0), schedule.at(77_759_999), schedule.at(155_519_999)), (1.0 / 60.0, 1_296_000.0, seconds));
+    let listed = schedule_args(seconds, 60.0, Some(vec![0.01, 0.02])).frame_schedule();
+    assert_eq!((listed.len(), listed.at(0), listed.at(1), listed.at(2)), (155_520_000, 0.01, 0.02, 0.02 + 1.0 / 60.0));
+    for (seconds, fps, frame_times) in [(seconds, 60.0, vec![0.01, 0.02]), (1073741824.8666666, 60.0, vec![2e9]), (31536001.15115115, 59.94, vec![1e9])] {
+        let schedule = schedule_args(seconds, fps, Some(frame_times)).frame_schedule();
+        let last = schedule.len() - 1;
+        assert!(schedule.at(last) <= seconds + 1e-9 && schedule.at(last + 1) > seconds + 1e-9, "{seconds} s at {fps} fps: {} {}", schedule.at(last), schedule.at(last + 1));
+    }
 }
 
 #[test]
