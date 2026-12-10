@@ -14572,6 +14572,32 @@ fn place_content_gives_lighting_its_time_of_day() {
     }
 }
 
+/// `--http-enabled` wins over the HttpEnabled place content's `<Place>/HttpService/init.meta.json` stores, which mounts after the
+/// project
+#[test]
+fn http_enabled_option_wins_over_place_content() {
+    let dir = std::env::temp_dir().join(format!("ree-place-http-{}", std::process::id()));
+    for (stored, option, expected) in [(true, None, "print: true"), (true, Some(false), "print: false"), (false, Some(true), "print: true")] {
+        let _ = std::fs::remove_dir_all(&dir);
+        let (project, repo) = (dir.join("project"), dir.join("repo"));
+        std::fs::create_dir_all(project.join("place")).unwrap();
+        std::fs::create_dir_all(project.join(super::project::SNAPSHOTS_DIR)).unwrap();
+        std::fs::write(project.join(super::project::PLACES_FILE), r#"{"environments":[{"name":"Game","projectFile":"place/default.project.json"}]}"#).unwrap();
+        std::fs::write(project.join(super::project::SNAPSHOTS_DIR).join("Game.json"), r#"{"nodes":[{"name":"game","className":"DataModel","parent":-1}]}"#).unwrap();
+        let meta = repo.join("data/place-content/Game/HttpService/init.meta.json");
+        std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
+        std::fs::write(&meta, format!(r#"{{ "properties": {{ "HttpEnabled": {stored} }} }}"#)).unwrap();
+        let engine = Engine::new(Options { repo, http_enabled: option, ..Options::default() }).expect("engine");
+        let lua = Lua::new();
+        let spec = super::mount::ProjectSpec { roots: vec![project.join("place").to_string_lossy().replace('\\', "/")], ..Default::default() };
+        super::mount::mount_project(&lua, &engine, &spec, std::time::Instant::now()).expect("mount");
+        let output = run(&lua, &engine, r#"print(game:GetService("HttpService").HttpEnabled)"#);
+        drop(lua);
+        assert!(output.contains(&expected.to_string()), "{stored} {option:?}: {output:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Lighting of a place that saves none (or one without values) reads what a 0.747 server and client read at their scripts'
 /// first lines, before and after the load (roblox-sim, two sessions alike; kit issue-88-lighting): Brightness 1 (rbx-dom's
 /// default was 1.98125), LightingStyle Realistic and PrioritizeLightingQuality true (rbx-dom's Soft and false), ShadowColor

@@ -4929,7 +4929,7 @@ fn place_http(source: &rbx_dom_weak::Instance) -> Option<bool> {
     }
 }
 
-fn mount_http(engine: &Engine, target: InstanceId, http: Option<bool>) {
+pub(crate) fn mount_http(engine: &Engine, target: InstanceId, http: Option<bool>) {
     let (Some(on), Some(name)) = (http, engine.reflection.name_id("HttpEnabled")) else { return };
     core::raw_set_silent(&mut engine.state.borrow_mut(), &engine.reflection, target, name, Value::Bool(on));
 }
