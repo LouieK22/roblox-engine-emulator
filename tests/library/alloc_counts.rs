@@ -1,6 +1,7 @@
-//! Counting-allocator integration tests: loopback pair idle allocations and memory footprint (src/loopback) alongside
-//! world spatial query and BulkMoveTo peak heap bounds (src/world). Both suites count their own thread's allocations
-//! and live/peak heap bytes through one thread-local global allocator so the engine test binary links once.
+//! Counting-allocator integration tests: loopback pair idle allocations and memory footprint (src/loopback), world
+//! spatial query and BulkMoveTo peak heap bounds (src/world), and a run's peak heap over its `--seconds`
+//! (src/record/run.rs). The suites count their own thread's allocations and live/peak heap bytes through one
+//! thread-local global allocator so the engine test binary links once.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -506,5 +507,36 @@ mod query_memory {
         eprintln!("allocations over 2,000 steady-state Folder reparents: {allocs}");
         // Only the small fixed chunk-load overhead of `emulator.run` is allowed; per-reparent allocations would be >= 2,000.
         assert!(allocs < 200, "expected ~0 per-reparent heap allocations, got {allocs} across 2,000 reparents");
+    }
+}
+
+mod run_memory {
+    use roblox_engine_emulator::{launch::Host, record::run};
+
+    use super::peak_during;
+
+    /// A `ree run` holds nothing for the frames its `--seconds` could reach: one of 30 days (155,520,000 frames at 60 fps)
+    /// that a harness ends at once with `@done` takes the heap no higher than one of 30 seconds. A schedule that listed
+    /// every frame's moment took 1.24 GB at 30 days.
+    #[test]
+    fn a_run_holds_no_memory_for_the_frames_its_seconds_could_reach() {
+        let dir = std::env::temp_dir().join(format!("ree-run-memory-{}", std::process::id()));
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let harness = dir.join("Done.luau");
+        std::fs::write(&harness, "return function()\n\tprint(\"@done\")\nend\n").unwrap();
+        let peak = |seconds: &str| {
+            let words: Vec<String> = ["--harness", &harness.to_string_lossy(), "--roots", &empty.to_string_lossy(), "--seconds", seconds].iter().map(|s| s.to_string()).collect();
+            let args = run::parse(&words, false).unwrap();
+            let mut summary = None;
+            let peak = peak_during(|| summary = Some(run::run_only(&args, &Host::default()).unwrap()));
+            let summary = summary.unwrap();
+            assert_eq!((summary["status"].as_str(), summary["done"].as_bool()), (Some("ok"), Some(true)), "{summary}");
+            peak
+        };
+        let (half_minute, month) = (peak("30"), peak("2592000"));
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("peak heap of a run: {half_minute} bytes at 30 seconds, {month} at 30 days");
+        assert!(month < half_minute + (1 << 20), "a 30-day run took the heap {month} bytes higher where a 30-second one took it {half_minute}");
     }
 }
