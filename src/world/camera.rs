@@ -391,6 +391,12 @@ fn make_current(engine: &Engine, camera: Option<InstanceId>) {
 }
 
 
+/// Whether the CurrentCamera is in the Workspace: [`settle_current`] has nothing to do
+fn settled(engine: &Engine) -> bool {
+    let workspace = engine.world().workspace;
+    current(engine).is_some_and(|camera| engine.state.borrow().dom.is_descendant_of(camera, workspace))
+}
+
 /// After the PostSimulation handlers: a CurrentCamera that is nil or not in the Workspace gives way to the Workspace's first
 /// Camera child, or else to a new Camera named "Camera" put in the Workspace, which has the window for its viewport at once.
 fn settle_current(engine: &Engine) {
@@ -701,10 +707,11 @@ pub fn install(engine: &Rc<Engine>) {
     super::camera_moves::install_aliases(engine);
     // (the simulation step runs in play mode only; a server has no render step)
     let mut state = engine.state.borrow_mut();
-    state.sched.add_hook(crate::scheduler::Phase::Simulation, Rc::new(|_, engine, _| {
+    let idle = crate::scheduler::IdleHook { idle: Rc::new(settled), skipped: None };
+    state.sched.add_idle_hook(crate::scheduler::Phase::Simulation, Rc::new(|_, engine, _| {
         settle_current(engine);
         Ok(())
-    }));
+    }), idle);
     if !engine.options.server() && !engine.options.edit_mode() {
         state.sched.add_hook(crate::scheduler::Phase::PreRender, Rc::new(|_, engine, _| {
             promote_current(engine);

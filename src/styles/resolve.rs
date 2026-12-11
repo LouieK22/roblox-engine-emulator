@@ -1949,6 +1949,22 @@ pub(crate) fn pass_pending(state: &mut State, server: bool) -> bool {
     !(styles.pass.calm() && styles.queries.calm())
 }
 
+/// Whether a server's style pass would find nothing to do and change nothing: [`pass_pending`] would return false and leave its
+/// flags as they are (scheduler.rs skip_idle)
+pub(crate) fn pass_idle(state: &State) -> bool {
+    let Some(names) = state.styles.names else { return true };
+    let (links, sheets, queries) = (state.dom.tracked_count(names.link), state.dom.tracked_count(names.sheet), state.dom.tracked_count(names.query));
+    let styles = &state.styles;
+    styles.pass.state_roots.is_empty()
+        && (links > 0) == styles.pass.live
+        && links == styles.pass.last_link_count
+        && sheets == styles.pass.last_sheet_count
+        && (queries > 0) == styles.queries.live
+        && (queries == 0 || queries == styles.queries.counted.len())
+        && styles.pass.calm()
+        && styles.queries.calm()
+}
+
 /// Runs the frame's style pass after [`pass_pending`] returned `true`.
 pub(crate) fn pass_ready(engine: &Rc<Engine>) {
     run_pass_ready(engine, false);

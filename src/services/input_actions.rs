@@ -407,17 +407,18 @@ pub fn install(engine: &Rc<Engine>, behaviors: &mut Behaviors) {
 
     let input = extension(engine).clone();
     // (the wheel's actions go back at the first frame it did not turn in: deliver_wheel)
-    let wheel_input = input.clone();
+    let (wheel_input, still) = (input.clone(), input.clone());
     {
         let mut state = engine.state.borrow_mut();
         // (live count of InputAction instances so deliver / deliver_wheel skip the DataModel walk when none exist)
         state.dom.count_of_class(n.action);
-        state.sched.add_hook(crate::scheduler::Phase::Simulation, Rc::new(move |_, engine, _| {
+        let idle = crate::scheduler::IdleHook { idle: Rc::new(move |_| still.wheel_frame.get().is_none()), skipped: None };
+        state.sched.add_idle_hook(crate::scheduler::Phase::Simulation, Rc::new(move |_, engine, _| {
             if wheel_input.wheel_frame.get().is_some() {
                 wheel_rest(engine);
             }
             Ok(())
-        }));
+        }), idle);
     }
     let mut hooks = engine.hooks.borrow_mut();
     let (context, action, binding) = (n.context, n.action, n.binding);

@@ -64,6 +64,7 @@ A harness is a `ModuleScript` mounted at `ReplicatedStorage.RURFixtures.<name>` 
 | `Context.Checkpoint()` | Marks the end of deterministic setup (must be called on the harness thread before first yield). Allows `ree serve` to pre-warm up to this point for future runs. |
 | `Context.FrameCheckpoint()` | Post-yield checkpoint for setups that boot across frames (e.g., server startup in `Prepare`); pauses the harness and resumes before the next frame so `ree serve` can cache `ree run` up to that point for matching `--fps`/`--frame-times`. |
 | `Context.ProfilePhase(Name)` | Marks a named profiling phase boundary (e.g., `"steady"`), capturing heap snapshots and phase counters. |
+| `Context.Advance(Seconds)` | (The harness's thread only, in a `pcall` too) Waits as `task.wait(Seconds)` does and returns what it returns. On a server run without physics, frames in which nothing would run or change are skipped while it waits, the clocks moving as stepping them would; the Output is the same. |
 | `Context.WorkSeconds()` | Returns deterministic script work charged so far in Studio seconds (independent of host CPU speed). |
 | `Context.ReseedRandoms(Seed)` | Reseeds all live `Random` objects deterministically from `Seed` + creation order; returns the count reseeded. |
 | `Context.SetRandomSeed(Seed)` | Reseeds `math.random` and subsequent unseeded `Random.new()` calls. |

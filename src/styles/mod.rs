@@ -44,7 +44,7 @@ pub(crate) use codec::{DEFAULT_TRANSITION, Held, Table, Transition, Transitions}
 #[allow(unused_imports)]
 pub(crate) use lists::{base_of, derives_of, rules_of};
 pub use pseudo::Pseudo;
-pub(crate) use resolve::{pass, pass_pending, pass_ready, state_pass};
+pub(crate) use resolve::{pass, pass_idle, pass_pending, pass_ready, state_pass};
 #[allow(unused_imports)]
 pub(crate) use rules::{conditions, properties, transitions};
 

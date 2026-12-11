@@ -3023,6 +3023,30 @@ pub fn collect_if_due(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
     Ok(())
 }
 
+/// How many of the next frames [`collect_if_due`] would only count, while nothing changes (scheduler.rs skip_idle)
+pub fn frames_before_collect(engine: &Engine) -> u32 {
+    let Some(api) = api(engine) else { return u32::MAX };
+    let gc = api.gc.borrow();
+    let state = engine.state.borrow();
+    let pending = gc.dead.len() + gc.orphans.len() + api.moved.borrow().len() + state.dom.unpinned_len();
+    // (the frame that counts to a threshold collects: the ones before it only count)
+    let before = |threshold: u32| threshold.saturating_sub(gc.frames + 1);
+    match (pending, gc.kept.is_empty()) {
+        (512.., _) => 0,
+        (0, true) => u32::MAX,
+        (0, false) => before(KEPT_RECHECK_FRAMES),
+        (_, true) => before(30),
+        (_, false) => before(30).min(before(KEPT_RECHECK_FRAMES)),
+    }
+}
+
+/// `frames` frames skipped, each of which [`collect_if_due`] would have counted without collecting ([`frames_before_collect`])
+pub fn skip_collect_frames(engine: &Engine, frames: u32) {
+    if let Some(api) = api(engine) {
+        api.gc.borrow_mut().frames += frames;
+    }
+}
+
 /// Drops cached GetChildren lists that are out of date (they would keep removed children's
 /// userdata alive).
 fn prune_children_lists(api: &Api, engine: &Engine) -> LuaResult<()> {
