@@ -89,7 +89,7 @@ fn not_a_member(engine: &Engine, id: InstanceId, key: &LuaValue) -> Flow {
 }
 
 /// The (cached) script function of a behaviour method (shared by every class inheriting it).
-fn method_function(lua: &Lua, engine: &Rc<Engine>, class: ClassId, name: NameId) -> LuaResult<LuaValue> {
+pub(crate) fn method_function(lua: &Lua, engine: &Rc<Engine>, class: ClassId, name: NameId) -> LuaResult<LuaValue> {
     let function = method_function_uncached(lua, engine, class, name)?;
     if let LuaValue::Function(function) = &function {
         raw::remember_index_function(engine, class, name, function)?;

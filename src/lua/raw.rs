@@ -379,6 +379,7 @@ struct Refs {
     slow_newindex: c_int,
     resolve_call: c_int,
     bridge: c_int,
+    replacements: c_int,
 }
 
 const MEMBER_IC_SIZE: usize = 512;
@@ -523,6 +524,12 @@ pub struct Api {
     /// While above 0 the engine's own Luau prices itself and the charges are dropped (Scheduler.muted)
     muted: Rc<Cell<u32>>,
     touched: Rc<RefCell<crate::cost::Touched>>,
+    /// The methods Context.Replace replaced, by instance and method: the slot of each one's entry in `replacements`
+    replaced: RefCell<FxHashMap<(InstanceId, NameId), c_int>>,
+    /// Whether any method is replaced: the one check a member read or call makes before it looks in `replaced`
+    replacing: Cell<bool>,
+    /// The replaced methods' entries ([`ENTRY_HANDLER`], [`ENTRY_CALLS`], [`ENTRY_VALUE`])
+    replacements: LuaTable,
     _keys: Vec<LuaRegistryKey>,
 }
 
@@ -643,6 +650,14 @@ impl Api {
     fn set_member(&self, class: ClassId, name: NameId, member: Member) {
         self.members.borrow_mut().insert((class, name), member);
         self.member_ic[member_ic_slot(class, name)].set((member_ic_key(class, name), member));
+    }
+
+    #[inline]
+    fn replacement(&self, id: InstanceId, class: ClassId, name: NameId) -> Option<c_int> {
+        if !self.replacing.get() {
+            return None;
+        }
+        self.replaced.borrow().get(&(id, replaced_name(self.engine(), class, name))).copied()
     }
 
     fn next_function_slot(&self) -> c_int {
@@ -780,6 +795,7 @@ pub fn registry_names(engine: &Engine) -> Vec<(c_int, &'static str)> {
         (refs.slow_newindex, "ree slow newindex"),
         (refs.resolve_call, "ree resolve call"),
         (refs.bridge, "ree bridge"),
+        (refs.replacements, "ree replaced methods"),
     ]
 }
 
@@ -816,6 +832,7 @@ pub fn install(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
     let (enum_ids, enum_ids_ref) = registry_table(lua, &mut keys, None)?;
     let (signals, signals_ref) = registry_table(lua, &mut keys, None)?;
     let (functions, functions_ref) = registry_table(lua, &mut keys, None)?;
+    let (replacements, replacements_ref) = registry_table(lua, &mut keys, None)?;
     let bridge = Rc::new(BridgeSlot::new(lua)?);
     let bridge_ref = bridge.registry_ref();
     super::globals::install_reuse_bridge(lua, bridge.clone());
@@ -875,6 +892,7 @@ pub fn install(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
         slow_newindex: registry_function(lua, &mut keys, slow_newindex)?,
         resolve_call: registry_function(lua, &mut keys, resolve_call)?,
         bridge: bridge_ref,
+        replacements: replacements_ref,
     };
 
     let atoms = Arc::ptr_eq(ATOM_REFLECTION.get_or_init(|| engine.reflection.clone()), &engine.reflection);
@@ -904,6 +922,9 @@ pub fn install(lua: &Lua, engine: &Rc<Engine>) -> LuaResult<()> {
         work: engine.state.borrow().sched.work.clone(),
         muted: engine.state.borrow().sched.muted.clone(),
         touched: engine.state.borrow().sched.touched.clone(),
+        replaced: RefCell::default(),
+        replacing: Cell::new(false),
+        replacements,
         _keys: keys,
     });
 
@@ -1080,6 +1101,153 @@ pub fn remember_index_function(engine: &Engine, class: ClassId, name: NameId, fu
     Ok(())
 }
 
+// Replaced methods (Context.Replace, record/run.rs)
+
+/// A replaced method's entry: the handler (nil: the engine's own method runs)
+const ENTRY_HANDLER: c_int = 1;
+/// A replaced method's entry: the current spy's calls (nil once restored)
+const ENTRY_CALLS: c_int = 2;
+/// A replaced method's entry: the value `instance.Method` reads ([`replaced_value`])
+const ENTRY_VALUE: c_int = 3;
+
+/// Replaces the method `name` of the instance `target` (`id`) for every call of it on that instance, a `:` call ([`namecall_replaced`])
+/// or its value read while replaced ([`replaced_value`]): `handler` runs, or without one `original`, the engine's own method value.
+/// A method already replaced keeps its entry and value, so a value read under the earlier replacement calls this one. Returns the
+/// list each call's arguments are recorded in.
+pub fn replace(lua: &Lua, engine: &Engine, target: &LuaValue, id: InstanceId, name: NameId, original: LuaFunction, handler: Option<LuaFunction>) -> LuaResult<LuaTable> {
+    let api = api(engine).ok_or_else(|| LuaError::runtime("raw Instance API not installed"))?;
+    let slot = api.replaced.borrow().get(&(id, name)).copied();
+    let entry = match slot {
+        Some(slot) => api.replacements.raw_get::<LuaTable>(slot)?,
+        None => {
+            let entry = lua.create_table()?;
+            let label = super::cfunction::interned(engine.reflection.name(name));
+            // SAFETY: the three upvalues are pushed as the arguments and replaced by the closure over them
+            let value: LuaFunction = unsafe {
+                lua.exec_raw((target.clone(), original, entry.clone()), |state| {
+                    ffi::lua_pushcclosurek(state, replaced_value, label, 3, Some(replaced_continue));
+                })?
+            };
+            entry.raw_set(ENTRY_VALUE, value)?;
+            let slot = api.next_function_slot();
+            api.replacements.raw_set(slot, entry.clone())?;
+            api.replaced.borrow_mut().insert((id, name), slot);
+            entry
+        }
+    };
+    let calls = lua.create_table()?;
+    entry.raw_set(ENTRY_HANDLER, handler)?;
+    entry.raw_set(ENTRY_CALLS, calls.clone())?;
+    api.replacing.set(true);
+    Ok(calls)
+}
+
+/// Puts back the engine's own method `name` of the instance `id` when `calls` (a spy's) are still its replacement's: nothing once a
+/// later replacement took the method over, or when it is not replaced.
+pub fn restore(engine: &Engine, id: InstanceId, name: NameId, calls: &LuaTable) -> LuaResult<()> {
+    let Some(api) = api(engine) else { return Ok(()) };
+    let Some(slot) = api.replaced.borrow().get(&(id, name)).copied() else { return Ok(()) };
+    let entry: LuaTable = api.replacements.raw_get(slot)?;
+    if entry.raw_get::<Option<LuaTable>>(ENTRY_CALLS)?.as_ref() != Some(calls) {
+        return Ok(());
+    }
+    entry.raw_set(ENTRY_HANDLER, LuaValue::Nil)?;
+    entry.raw_set(ENTRY_CALLS, LuaValue::Nil)?;
+    api.replacements.raw_set(slot, LuaValue::Nil)?;
+    api.replaced.borrow_mut().remove(&(id, name));
+    api.replacing.set(!api.replaced.borrow().is_empty());
+    Ok(())
+}
+
+/// The name a replacement of the method `name` on an instance of `class` is kept under: for a deprecated lower-case method that
+/// stands for the class's own (Reflection::method_alias: `findFirstChild`, `children`) or runs its behaviour (Behaviors::twin:
+/// DataModel's `service`, a BodyPosition's `lastForce`), that method's, so both names reach it.
+pub fn replaced_name(engine: &Engine, class: ClassId, name: NameId) -> NameId {
+    let reflection = &engine.reflection;
+    reflection.method_alias(class, name).filter(|&(_, from)| from == class).map(|(twin, _)| twin).or_else(|| engine.behaviors.borrow().twin(reflection, class, name)).unwrap_or(name)
+}
+
+/// Appends the arguments after self (stack 2..=`last`) as a new list, with their count in `n` as table.pack keeps it, to the calls
+/// of the replacement entry at stack index `entry`. False once that replacement was restored.
+unsafe fn record_call(state: *mut ffi::lua_State, entry: c_int, last: c_int) -> bool {
+    unsafe {
+        ffi::lua_rawcheckstack(state, 3);
+        let current = ffi::lua_rawgeti_(state, entry, ENTRY_CALLS) == ffi::LUA_TTABLE;
+        if current {
+            ffi::lua_createtable(state, last - 1, 1);
+            for index in 2..=last {
+                ffi::lua_pushvalue(state, index);
+                ffi::lua_rawseti_(state, -2, index - 1);
+            }
+            ffi::lua_pushinteger_(state, last - 1);
+            ffi::lua_rawsetfield(state, -2, c"n".as_ptr());
+            let count = ffi::lua_objlen(state, -2) as c_int;
+            ffi::lua_rawseti_(state, -2, count + 1);
+        }
+        ffi::lua_pop(state, 1);
+        current
+    }
+}
+
+/// The value `instance.Method` reads while the method is replaced on that instance (upvalues: the instance, the engine's own method
+/// value, the entry). A call with that instance as self is recorded and runs the handler, or without one the engine's method value.
+/// A call with any other self, and every call once restored, runs the engine's method value.
+unsafe extern "C-unwind" fn replaced_value(state: *mut ffi::lua_State) -> c_int {
+    unsafe {
+        let top = ffi::lua_gettop(state);
+        let entry = ffi::lua_upvalueindex(3);
+        let recorded = top >= 1 && ffi::lua_rawequal(state, 1, ffi::lua_upvalueindex(1)) != 0 && record_call(state, entry, top);
+        if !recorded || ffi::lua_rawgeti_(state, entry, ENTRY_HANDLER) != ffi::LUA_TFUNCTION {
+            if recorded {
+                ffi::lua_pop(state, 1);
+            }
+            ffi::lua_pushvalue(state, ffi::lua_upvalueindex(2));
+        }
+        ffi::lua_insert(state, 1);
+        ffi::lua_call(state, top, ffi::LUA_MULTRET);
+        if ffi::lua_status(state) != ffi::LUA_OK {
+            return -1;
+        }
+        ffi::lua_gettop(state)
+    }
+}
+
+/// [`replaced_value`] after its call yielded: the results are the stack ([`namecall_continue`]).
+unsafe extern "C-unwind" fn replaced_continue(state: *mut ffi::lua_State, _status: c_int) -> c_int {
+    unsafe {
+        ffi::lua_rawcheckstack(state, 1);
+        ffi::lua_gettop(state)
+    }
+}
+
+/// A `:` call of a method replaced on this instance (`slot`: its entry): recorded, then its handler runs with self and the arguments,
+/// or without one the call goes on as if nothing were replaced.
+unsafe fn namecall_replaced(state: *mut ffi::lua_State, slot: c_int) -> c_int {
+    unsafe {
+        let Some((api, _)) = this(state) else { raise(state, "invalid Instance".into(), 0) };
+        let last = ffi::lua_gettop(state);
+        ffi::lua_rawcheckstack(state, 3);
+        ffi::lua_rawgeti_(state, REGISTRY, api.refs.replacements);
+        ffi::lua_rawgeti_(state, -1, slot);
+        ffi::lua_remove(state, -2);
+        let entry = last + 1;
+        record_call(state, entry, last);
+        let handler = ffi::lua_rawgeti_(state, entry, ENTRY_HANDLER) == ffi::LUA_TFUNCTION;
+        ffi::lua_remove(state, entry);
+        if !handler {
+            ffi::lua_pop(state, 1);
+            let out = guard(|| namecall_fast(state, false));
+            return namecall_out(state, out);
+        }
+        ffi::lua_insert(state, 1);
+        ffi::lua_call(state, last, ffi::LUA_MULTRET);
+        if ffi::lua_status(state) != ffi::LUA_OK {
+            return -1;
+        }
+        namecall_finish(state, Some(api))
+    }
+}
+
 // C helpers
 
 enum Out {
@@ -1093,6 +1261,8 @@ enum Out {
     General,
     /// (namecall) `instance[key](instance, ...)`
     NotMethod,
+    /// (namecall) a method Context.Replace replaced on the instance: its entry's slot ([`namecall_replaced`])
+    Replaced(c_int),
 }
 
 #[inline]
@@ -1655,6 +1825,12 @@ unsafe fn index_fast(state: *mut ffi::lua_State) -> Out {
                 }
             }
             Read::Method => {
+                if let Some(slot) = api.replacement(id, class, read.name) {
+                    ffi::lua_rawgeti_(state, REGISTRY, api.refs.replacements);
+                    ffi::lua_rawgeti_(state, -1, slot);
+                    ffi::lua_rawgeti_(state, -1, ENTRY_VALUE);
+                    return Out::Ret(1);
+                }
                 if read.index_fn == 0 {
                     return Out::Slow;
                 }
@@ -1935,12 +2111,19 @@ unsafe extern "C-unwind" fn meta_namecall(state: *mut ffi::lua_State) -> c_int {
     crate::boundary::enter(state);
     // (host time: the call's time is its line's)
     let _time = unsafe { crate::luau_profile::ApiCall::new(state) };
-    let out = guard(|| unsafe { namecall_fast(state) });
-    match out {
-        Out::Ret(count) => count,
-        Out::Raise(message, level) => unsafe { raise(state, message, level) },
-        Out::General => unsafe { namecall_general(state) },
-        Out::NotMethod | Out::Slow => unsafe { namecall_listed(state) },
+    let out = guard(|| unsafe { namecall_fast(state, true) });
+    unsafe { namecall_out(state, out) }
+}
+
+unsafe fn namecall_out(state: *mut ffi::lua_State, out: Out) -> c_int {
+    unsafe {
+        match out {
+            Out::Ret(count) => count,
+            Out::Raise(message, level) => raise(state, message, level),
+            Out::General => namecall_general(state),
+            Out::NotMethod | Out::Slow => namecall_listed(state),
+            Out::Replaced(slot) => namecall_replaced(state, slot),
+        }
     }
 }
 
@@ -2096,7 +2279,9 @@ unsafe fn method_member(api: &Api, class: ClassId, key: *const c_char, exact: Op
     exact.map(|(name, member)| (name, member, 0.0))
 }
 
-unsafe fn namecall_fast(state: *mut ffi::lua_State) -> Out {
+/// `replaced`: whether a method Context.Replace replaced on the instance is taken to [`namecall_replaced`] (false: the call it lets
+/// through)
+unsafe fn namecall_fast(state: *mut ffi::lua_State, replaced: bool) -> Out {
     unsafe {
         let Some((api, id)) = this(state) else { return Out::Raise("invalid Instance".into(), 0) };
         let mut atom: c_int = 0;
@@ -2119,6 +2304,9 @@ unsafe fn namecall_fast(state: *mut ffi::lua_State) -> Out {
             class = engine.state.borrow().dom.at(id).class;
         }
         let Some((name, member, lower_first)) = method_member(api, class, key, exact) else { return Out::NotMethod };
+        if replaced && let Some(slot) = api.replacement(id, class, name) {
+            return Out::Replaced(slot);
+        }
         charge_method(api, engine, id, class, name, &member, lower_first, true);
         match member.call {
             Call::Base(base) => base_call(state, api, engine, id, class, base),

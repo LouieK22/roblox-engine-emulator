@@ -4633,6 +4633,189 @@ end
     }
 }
 
+/// Context.Replace(Target, Method, Handler) runs the handler for every call of the method on Target: a `:` call, the key with its
+/// first letter lower-cased, the value read while replaced and called later or through pcall, from a module the harness requires and
+/// from a game script. Each call's entry in Spy.Calls holds its argument count, trailing nils too, in `n`. The handler runs on the
+/// caller's thread and yields, and the error it raises reaches the caller as it was raised. A second replacement takes over (a value
+/// read under the first calls it) and the first spy stops recording. Restore puts back the engine's method, for the value read while replaced too: GetSecret answers as it did before any replacement, and a
+/// stand-in (GetPredictionStatus) answers its stand-in again. An inline Instance method is replaced on its instance alone. A target
+/// that is no Instance, a method its class lacks, and a handler that is no function raise.
+#[test]
+fn a_harness_replaces_one_instances_method() {
+    let harness = r##"return function(Context)
+	local Http = game:GetService("HttpService")
+	local function Answer(...)
+		local Ok, Result = pcall(...)
+		return `{Ok} {Result}`
+	end
+	local Engine = Answer(Http.GetSecret, Http, "z")
+	local Spy = Context.Replace(Http, "GetSecret", function(Self, Name)
+		local Waited = task.wait(0.05)
+		return `{Name} {Self == Http} {Waited > 0}`
+	end)
+	print("colon", Http:GetSecret("a", nil))
+	print("lower", Http:getSecret("b"))
+	local Read = Http.GetSecret
+	print("value", Read(Http, "c", nil))
+	print("pcall", pcall(Http.GetSecret, Http, "d"))
+	print("module", require(script.Module)("e"))
+	script.GameServer.Parent = game:GetService("ServerScriptService")
+	task.wait(0.2)
+	local Names = {}
+	for _, Call in Spy.Calls do
+		table.insert(Names, Call[1])
+	end
+	print("calls", table.concat(Names, " "), #Spy.Calls[1], Spy.Calls[1].n, Spy.Calls[2].n, Spy.Calls[3].n)
+	local Thrown = {}
+	local Second = Context.Replace(Http, "GetSecret", function()
+		error(Thrown)
+	end)
+	print("thrown", select(2, pcall(function() return Http:GetSecret("x") end)) == Thrown, select(2, pcall(Read, Http, "y")) == Thrown, #Spy.Calls, #Second.Calls)
+	Second:Restore()
+	print("restored", Answer(function() return Http:GetSecret("z") end) == Engine, Answer(Read, Http, "z") == Engine, Read ~= Http.GetSecret, #Second.Calls)
+	local Run = game:GetService("RunService")
+	local Status = Context.Replace(Run, "GetPredictionStatus", function(_, Target) return "handled " .. Target.Name end)
+	local Replaced = Run.GetPredictionStatus
+	print("stand-in", Run:GetPredictionStatus(workspace), Replaced(Run, workspace), #Status.Calls)
+	Status:Restore()
+	print("stand-in restored", Run:GetPredictionStatus(workspace), Replaced(Run, workspace))
+	local A, B = Instance.new("Folder"), Instance.new("Folder")
+	Instance.new("Folder", A).Name = "Kid"
+	Instance.new("Folder", B).Name = "Kid"
+	Context.Replace(A, "FindFirstChild", function(_, Name) return "handled " .. Name end)
+	print("inline", A:FindFirstChild("Kid"), B:FindFirstChild("Kid"), A.FindFirstChild(B, "Kid"), A.Name, A:IsA("Folder"))
+	print("bad", pcall(Context.Replace, "x", "GetSecret"))
+	print("bad", pcall(Context.Replace, Http, "Nope"))
+	print("bad", pcall(Context.Replace, Http, "HttpEnabled"))
+	print("bad", pcall(Context.Replace, Http, "GetSecret", 5))
+end
+"##;
+    let module = "return function(Name) return game:GetService(\"HttpService\"):GetSecret(Name) end";
+    let game = "print(\"game\", game:GetService(\"HttpService\"):GetSecret(\"g\"))";
+    let lines = harness_lines_with("replace", harness, &[("Module.luau", module), ("GameServer.server.luau", game)], true, &[]);
+    assert_eq!(
+        lines,
+        [
+            "colon a true true",
+            "lower b true true",
+            "value c true true",
+            "pcall true d true true",
+            "module e true true",
+            "game g true true",
+            "calls a b c d e g 1 2 1 2",
+            "thrown true true 6 2",
+            "restored true true true 2",
+            "stand-in handled Workspace handled Workspace 2",
+            "stand-in restored Enum.PredictionStatus.Authoritative Enum.PredictionStatus.Authoritative",
+            "inline handled Kid Kid Kid Folder true",
+            "bad false Context.Replace: an Instance expected, got string",
+            "bad false Context.Replace: HttpService has no method Nope",
+            "bad false Context.Replace: HttpService has no method HttpEnabled",
+            "bad false Context.Replace: a function or nil expected for the handler, got number",
+        ],
+        "{lines:?}"
+    );
+}
+
+/// Context.Replace(Target, Method) with no handler spies on the method: LogService:Warn still warns, through a `:` call and through
+/// its value, and Spy.Calls holds each call's arguments after self, the context table as the same table. Restore stops the recording.
+#[test]
+fn a_harness_spies_on_a_method_without_replacing_it() {
+    let harness = r##"return function(Context)
+	local Log = game:GetService("LogService")
+	local Warned = {}
+	Log.MessageOut:Connect(function(Message, Kind)
+		if Kind == Enum.MessageType.MessageWarning then
+			table.insert(Warned, Message)
+		end
+	end)
+	local Spy = Context.Replace(Log, "Warn")
+	local Fields = { name = "probe" }
+	Log:Warn("refreshed {name}", Fields)
+	local Warn = Log.Warn
+	Warn(Log, "read {name}", Fields)
+	Spy:Restore()
+	Log:Warn("restored {name}", Fields)
+	task.wait(0.1)
+	print("calls", #Spy.Calls, Spy.Calls[1][1], Spy.Calls[1][2] == Fields, Spy.Calls[2][1], Spy.Calls[2][2] == Fields, Log.Warn ~= Warn)
+	print("warned", table.concat(Warned, ", "))
+end
+"##;
+    let lines = harness_lines("spy", harness, true, &[]);
+    assert_eq!(lines, ["calls 2 refreshed {name} true read {name} true true", "warned refreshed probe, read probe, restored probe"], "{lines:?}");
+}
+
+/// A replacement covers the method's deprecated names (`findFirstChild`, `getChildren`, `children`, the DataModel's `service`, a
+/// BodyPosition's `lastForce` while physics runs), called or read, whichever name Replace was given. An earlier spy's Restore leaves a later
+/// replacement of the method in place.
+#[test]
+fn a_replacement_covers_deprecated_names_and_an_earlier_spys_restore_keeps_a_later_one() {
+    let harness = r##"return function(Context)
+	local A = Instance.new("Folder")
+	Instance.new("Folder", A).Name = "Kid"
+	local Find = Context.Replace(A, "FindFirstChild", function(_, Name) return "handled " .. Name end)
+	print("alias", A:findFirstChild("Kid"), A.findFirstChild(A, "Kid"), #Find.Calls)
+	local Children = Context.Replace(A, "children", function() return "handled" end)
+	print("children", A:GetChildren(), A:getChildren(), A:children(), A.GetChildren(A), #Children.Calls)
+	Find:Restore()
+	Children:Restore()
+	print("restored", A:findFirstChild("Kid").Name, #A:children())
+	local Get = Context.Replace(game, "GetService", function(_, Name) return "handled " .. Name end)
+	print("service", game:service("Players"), game.service(game, "Players"), #Get.Calls)
+	Get:Restore()
+	local Service = Context.Replace(game, "service", function(_, Name) return "handled " .. Name end)
+	print("GetService", game:GetService("Players"), game.GetService(game, "Players"), #Service.Calls)
+	Service:Restore()
+	local Body = Instance.new("BodyPosition")
+	local Force = Context.Replace(Body, "GetLastForce", function() return "handled" end)
+	print("lastForce", Body:lastForce(), Body.lastForce(Body), #Force.Calls)
+	Force:Restore()
+	local Last = Context.Replace(Body, "lastForce", function() return "handled" end)
+	print("GetLastForce", Body:GetLastForce(), #Last.Calls)
+	Last:Restore()
+	print("restored", game:service("Players") == game:GetService("Players"), Body:lastForce(), Body:GetLastForce())
+	local First = Context.Replace(A, "FindFirstChild", function() return "first" end)
+	local Second = Context.Replace(A, "FindFirstChild", function() return "second" end)
+	First:Restore()
+	print("after first", A:FindFirstChild("Kid"), #Second.Calls)
+	Second:Restore()
+	local Third = Context.Replace(A, "FindFirstChild", function() return "third" end)
+	Second:Restore()
+	print("after second", A:FindFirstChild("Kid"))
+	Third:Restore()
+end
+"##;
+    let lines = harness_lines("replace-names", harness, true, &["--physics", "on"]);
+    assert_eq!(
+        lines,
+        [
+            "alias handled Kid handled Kid 2",
+            "children handled handled handled handled 4",
+            "restored Kid 1",
+            "service handled Players handled Players 2",
+            "GetService handled Players handled Players 2",
+            "lastForce handled handled 2",
+            "GetLastForce handled 1",
+            "restored true 0, 0, 0 0, 0, 0",
+            "after first second 1",
+            "after second third",
+        ],
+        "{lines:?}"
+    );
+}
+
+/// At `--identity 4` a play run's harness runs in the Studio VM, and Context.Replace raises there: its handler would run on the
+/// calling game thread, where game code could reach it.
+#[test]
+fn a_studio_harness_cannot_replace_a_method() {
+    let harness = r##"return function(Context)
+	print("replace", pcall(Context.Replace, game:GetService("HttpService"), "GetSecret", function() end))
+end
+"##;
+    let lines = harness_lines("vm-replace", harness, true, &["--identity", "4"]);
+    assert_eq!(lines, ["replace false Context.Replace: refused while the harness runs in the Studio VM (a play run at --identity 4 or 5)"], "{lines:?}");
+}
+
 /// Context.OnRequest's handler set by a harness in the Studio VM runs in its own VM at identity 4 when a game script's request asks
 /// it, the request waiting for it (a yield) and failing with the string it returns; the game's code keeps its own `_G`
 #[test]

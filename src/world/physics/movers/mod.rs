@@ -246,13 +246,11 @@ fn install_reads(engine: &Engine, movers: &Movers) {
             }
         }
         if matches!(kind, Kind::BodyVelocity | Kind::BodyPosition) {
-            for member in ["GetLastForce", "lastForce"] {
-                if let Some(name) = r.name_id(member) {
-                    // Studio 0.747 legacy-movers returned zero even on the force-limited, accelerating body.
-                    behaviors.add_method(owner, name, method(|lua, engine, _, _| {
-                        Ok(crate::lua::values([lua::convert::to_lua(lua, engine, &frame::vector_value(glam::Vec3::ZERO))?]))
-                    }));
-                }
+            if let (Some(name), Some(alias)) = (r.name_id("GetLastForce"), r.name_id("lastForce")) {
+                // Studio 0.747 legacy-movers returned zero even on the force-limited, accelerating body.
+                behaviors.add_method_and_alias(owner, name, alias, method(|lua, engine, _, _| {
+                    Ok(crate::lua::values([lua::convert::to_lua(lua, engine, &frame::vector_value(glam::Vec3::ZERO))?]))
+                }));
             }
         }
     }

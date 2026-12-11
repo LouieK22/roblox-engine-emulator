@@ -92,6 +92,8 @@ pub struct Behaviors {
     checked: FxHashSet<(ClassId, NameId)>,
     /// The method behaviours only code with the method's capabilities runs ([`Self::guard`])
     guarded: FxHashSet<(ClassId, NameId)>,
+    /// The deprecated names registered with another method's behaviour, and that method's name ([`Self::add_method_and_alias`])
+    twins: FxHashMap<(ClassId, NameId), NameId>,
     getters: FxHashMap<(ClassId, NameId), GetterFn>,
     setters: FxHashMap<(ClassId, NameId), SetterFn>,
 }
@@ -117,6 +119,7 @@ impl Behaviors {
     pub fn add_method(&mut self, class: ClassId, name: NameId, method: MethodFn) {
         self.checked.remove(&(class, name));
         self.guarded.remove(&(class, name));
+        self.twins.remove(&(class, name));
         self.methods.insert((class, name), Method::Rust(method));
     }
 
@@ -124,7 +127,23 @@ impl Behaviors {
     pub fn add_lua_method(&mut self, class: ClassId, name: NameId, function: LuaFunction) {
         self.checked.remove(&(class, name));
         self.guarded.remove(&(class, name));
+        self.twins.remove(&(class, name));
         self.methods.insert((class, name), Method::Lua(function));
+    }
+
+    /// [`Self::add_method`] for `name` and for `alias`, a deprecated name a client runs with `name`'s behaviour that
+    /// Reflection::method_alias does not link (DataModel's `service`, a BodyPosition's `lastForce`): a Context.Replace of either
+    /// name covers both ([`Self::twin`]).
+    pub fn add_method_and_alias(&mut self, class: ClassId, name: NameId, alias: NameId, method: MethodFn) {
+        self.add_method(class, name, method.clone());
+        self.add_method(class, alias, method);
+        self.twins.insert((class, alias), name);
+    }
+
+    /// The method whose behaviour `class`'s method `name` runs when [`Self::add_method_and_alias`] registered it as that method's alias
+    pub fn twin(&self, reflection: &Reflection, class: ClassId, name: NameId) -> Option<NameId> {
+        let (owner, _) = find(&self.methods, reflection, class, name)?;
+        self.twins.get(&(owner, name)).copied()
     }
 
     /// Checks the arguments of `class`'s method `name`, whose behaviour is a stand-in (lua/arguments.rs CHECKED_STAND_INS), as an
@@ -1103,8 +1122,7 @@ fn install_data_model(behaviors: &mut Behaviors, reflection: &Reflection, option
             let service = get_service(engine, id, &service_name)?;
             Ok(values([instance_value(lua, engine, service)?]))
         });
-        behaviors.add_method(data_model, K::GetService as NameId, get.clone());
-        behaviors.add_method(data_model, K::service as NameId, get);
+        behaviors.add_method_and_alias(data_model, K::GetService as NameId, K::service as NameId, get);
         behaviors.add_method(data_model, K::FindService as NameId, method(|lua, engine, id, args| {
             let service_name = service_param(lua, engine, args)?;
             if names_no_service(engine, &service_name) || hidden_service(engine, &service_name) {
